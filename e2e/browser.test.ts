@@ -1358,6 +1358,78 @@ test("commands larger than Chrome passes from a host reach the page, and a comma
   }
 }, 120_000);
 
+test("oversized browser messages leave both agent sessions responsive", async () => {
+  const websocketBytes = 33 * 1_048_576;
+  const sockets = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request, server) {
+      if (server.upgrade(request)) return;
+      return new Response("<!doctype html><title>WebSocket fixture</title>", {
+        headers: { "content-type": "text/html" },
+      });
+    },
+    websocket: {
+      backpressureLimit: 64 * 1_048_576,
+      open(socket) {
+        socket.send("x".repeat(websocketBytes));
+      },
+    },
+  });
+  await observation("full");
+  try {
+    await opened("native-limit");
+    await opened("native-peer");
+    expect((await run("native-peer", "state.counter = 40; return state.counter")).body.value).toBe(
+      "40",
+    );
+    const result = await run(
+      "native-limit",
+      `const page = await context.newPage();
+       try {
+         const intact = await page.evaluate(() => "x".repeat(2_000_000));
+         if (intact.length !== 2_000_000) return "short reply";
+         try {
+           await page.evaluate(() => "x".repeat(40_000_000));
+           return "unexpected large reply";
+         } catch {
+           return "refused " + (await page.evaluate(() => 6 * 7));
+         }
+       } finally { await page.close(); }`,
+    );
+    expect(result.body.value).toBe("refused 42");
+    const received = await run(
+      "native-limit",
+      `const page = await context.newPage();
+       try {
+         await page.goto(${JSON.stringify(sockets.url.href)});
+         return await page.evaluate(() => new Promise((resolve, reject) => {
+           const socket = new WebSocket("ws://" + location.host);
+           socket.onerror = () => reject(new Error("fixture WebSocket failed"));
+           socket.onmessage = (event) => { socket.close(); resolve(event.data.length); };
+         }));
+       } finally { await page.close(); }`,
+    );
+    expect(received.body.value).toBe(String(websocketBytes));
+    const journal = await plain("-s", "native-limit", "activity", "--type", "event-omitted");
+    expect(journal.code).toBe(0);
+    expect(JSON.parse(journal.stdout)).toMatchObject({
+      type: "event-omitted",
+      method: "Network.webSocketFrameReceived",
+      tab: expect.any(Number),
+      sizeClass: "over_native_limit",
+      omitted: "too_large",
+    });
+    expect(journal.stdout).not.toContain("payloadData");
+    expect((await run("native-peer", "return state.counter + 2")).body.value).toBe("42");
+  } finally {
+    await cli("session", "close", "native-limit", "--close-tabs");
+    await cli("session", "close", "native-peer", "--close-tabs");
+    sockets.stop(true);
+    await observation("standard");
+  }
+}, 120_000);
+
 test("history navigation completes when the browser restores a page from its back-forward cache", async () => {
   await opened("history");
   try {

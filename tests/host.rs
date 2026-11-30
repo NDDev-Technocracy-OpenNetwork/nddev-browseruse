@@ -328,6 +328,102 @@ fn an_admitted_host_serves_owner_only_sockets_until_its_port_closes() {
 }
 
 #[test]
+fn an_oversized_native_message_leaves_two_sessions_and_the_port_available() {
+    use nddev_browseruse::{BrowserUse, BrowserUseClient, CancellationToken};
+
+    let fixture = Fixture::new();
+    fixture.install();
+    let mut host = fixture.command(&[UNPACKED]).spawn().unwrap();
+    let control = fixture.runtime().join("control.sock");
+    appears(&control);
+    let input = host.stdin.as_mut().unwrap();
+    let mut output = host.stdout.take().unwrap();
+    let mut length = [0; 4];
+
+    let hello = br#"{"type":"hello","contract":2,"enabled":true,"observation":"full"}"#;
+    input
+        .write_all(&(hello.len() as u32).to_ne_bytes())
+        .unwrap();
+    input.write_all(hello).unwrap();
+    output.read_exact(&mut length).unwrap();
+    let mut features = vec![0; u32::from_ne_bytes(length) as usize];
+    output.read_exact(&mut features).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&features).unwrap()["type"],
+        "features"
+    );
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let client = BrowserUseClient::new(control).unwrap();
+    let sessions = runtime.block_on(async {
+        let mut sessions = Vec::new();
+        for project in ["first", "second"] {
+            sessions.push(
+                client
+                    .create_owned(project, CancellationToken::new())
+                    .await
+                    .unwrap(),
+            );
+        }
+        sessions
+    });
+
+    const OVERSIZED: u32 = 32 * 1_048_576 + 1;
+    let prefix = br#"{"type":"about","padding":""#;
+    let suffix = b"\"}";
+    input.write_all(&OVERSIZED.to_ne_bytes()).unwrap();
+    input.write_all(prefix).unwrap();
+    std::io::copy(
+        &mut std::io::repeat(b'x')
+            .take(u64::from(OVERSIZED) - (prefix.len() + suffix.len()) as u64),
+        input,
+    )
+    .expect("the native host must keep reading an oversized frame");
+    input.write_all(suffix).unwrap();
+    let about = br#"{"type":"about"}"#;
+    input
+        .write_all(&(about.len() as u32).to_ne_bytes())
+        .unwrap();
+    input.write_all(about).unwrap();
+    output.read_exact(&mut length).unwrap();
+    let mut reply = vec![0; u32::from_ne_bytes(length) as usize];
+    output.read_exact(&mut reply).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&reply).unwrap()["type"],
+        "about"
+    );
+
+    runtime.block_on(async {
+        for session in sessions {
+            client
+                .close_owned(&session, false, CancellationToken::new())
+                .await
+                .unwrap();
+        }
+        assert!(
+            client
+                .status(CancellationToken::new())
+                .await
+                .unwrap()
+                .enabled
+        );
+    });
+    drop(host.stdin.take());
+    assert!(wait(&mut host, Duration::from_secs(5)).success());
+    let logs = stderr(&mut host);
+    assert_eq!(
+        logs.lines()
+            .filter(|line| line.contains("frame_too_large"))
+            .count(),
+        1
+    );
+    assert!(logs.contains("extension_closed"));
+}
+
+#[test]
 fn native_lifecycle_diagnostics_follow_the_negotiated_profile() {
     for profile in ["off", "full"] {
         let fixture = Fixture::new();

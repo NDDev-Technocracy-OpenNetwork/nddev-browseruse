@@ -1514,6 +1514,49 @@ async fn an_extension_that_cannot_name_download_files_answers_unsupported() {
     assert_eq!(answer, json!({ "unsupported": true }));
 }
 
+#[test]
+fn an_oversized_event_is_journaled_only_as_metadata_for_its_attached_tab_in_full() {
+    let (host, _queue, _root) = fixture();
+    let handle = host.create_owned("project").unwrap();
+    let mut client = opened_client(&host, &handle, 1);
+    host.on_extension(json!({
+        "type": "attached", "tab": 8, "group": "project",
+        "target": { "targetId": "t8", "type": "page" }
+    }));
+    let marker = json!({
+        "type": "event_omitted", "tab": 8, "method": "Network.webSocketFrameReceived",
+        "sizeClass": "over_native_limit", "omitted": "too_large",
+        "params": { "payloadData": "payload fixture must never appear in the journal" }
+    });
+    let directory = host.config.activity.join("project");
+    let query = crate::activity::Query {
+        last: 10,
+        ..Default::default()
+    };
+    host.observe(observation::Observation::Standard);
+    host.on_extension(marker.clone());
+    assert!(
+        crate::activity::read(&directory, &query)
+            .unwrap()
+            .is_empty()
+    );
+    host.observe(observation::Observation::Full);
+    let mut unknown = marker.clone();
+    unknown["tab"] = json!(99);
+    host.on_extension(unknown);
+    host.on_extension(marker);
+    let rows = crate::activity::read(&directory, &query).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        serde_json::from_str::<Value>(&rows[0]).unwrap(),
+        json!({
+            "type": "event-omitted", "tab": 8, "method": "Network.webSocketFrameReceived",
+            "sizeClass": "over_native_limit", "omitted": "too_large", "seq": 1
+        })
+    );
+    assert!(client.try_recv().is_err());
+}
+
 #[tokio::test]
 async fn journal_requires_the_current_full_epoch_and_never_revives_revoked_records() {
     let (host, _queue, _root) = fixture();

@@ -507,6 +507,7 @@
           "batchEvents",
           "batchBytes",
           "partsBytes",
+          "extensionMessageBytes",
           "guideUrl",
           "privacyUrl",
           "installUrl"
@@ -521,7 +522,7 @@
           "batchBytes": {
             "type": "integer",
             "format": "int32",
-            "description": "Maximum estimated bytes in one native-message batch, per extension connection.",
+            "description": "Maximum serialized UTF-8 bytes in one native-message batch, per extension connection.",
             "minimum": 0
           },
           "batchEvents": {
@@ -534,6 +535,12 @@
             "type": "integer",
             "format": "int32",
             "description": "Monotonic revision of the prominent disclosure accepted in this browser profile.",
+            "minimum": 0
+          },
+          "extensionMessageBytes": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Native protocol ceiling, projected to the extension and independent of the joined-body setting.",
             "minimum": 0
           },
           "guideUrl": {
