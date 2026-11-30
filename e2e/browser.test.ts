@@ -1359,6 +1359,7 @@ test("commands larger than Chrome passes from a host reach the page, and a comma
 }, 120_000);
 
 test("oversized browser messages leave both agent sessions responsive", async () => {
+  expect((await cli("status")).body.observation).toBe("full");
   const websocketBytes = 33 * 1_048_576;
   const sockets = Bun.serve({
     hostname: "127.0.0.1",
@@ -1376,7 +1377,6 @@ test("oversized browser messages leave both agent sessions responsive", async ()
       },
     },
   });
-  await observation("full");
   try {
     await opened("native-limit");
     await opened("native-peer");
@@ -1426,7 +1426,6 @@ test("oversized browser messages leave both agent sessions responsive", async ()
     await cli("session", "close", "native-limit", "--close-tabs");
     await cli("session", "close", "native-peer", "--close-tabs");
     sockets.stop(true);
-    await observation("standard");
   }
 }, 120_000);
 
