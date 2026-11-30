@@ -2495,16 +2495,23 @@ test("an agent tab's download is the agent's file", async () => {
       )
     ).code,
   ).toBe(0);
-  // The browser's list keeps none of these downloads and their files are gone.
+  // The host exposes its copy before it asks Chrome to remove the original.
   const worker = observer.serviceWorkers().find((each) => each.url().includes(extensionId));
+  if (!worker) throw new Error("browser extension worker is unavailable");
   type Downloads = { search(query: object): Promise<{ url: string; exists: boolean }[]> };
-  const left = await worker?.evaluate(async (prefix) => {
-    const { downloads } = (globalThis as unknown as { chrome: { downloads: Downloads } }).chrome;
-    return (await downloads.search({})).filter((item) => item.url.startsWith(prefix) && item.exists)
-      .length;
-  }, origin);
-  expect(left).toBe(0);
-  expect(readdirSync(downloadsFolder)).toEqual([]);
+  await expect
+    .poll(
+      async () => {
+        const listed = await worker.evaluate(async (prefix) => {
+          const { downloads } = (globalThis as unknown as { chrome: { downloads: Downloads } })
+            .chrome;
+          return (await downloads.search({})).filter((item) => item.url.startsWith(prefix)).length;
+        }, origin);
+        return { listed, files: readdirSync(downloadsFolder) };
+      },
+      { timeout: 5000 },
+    )
+    .toEqual({ listed: 0, files: [] });
 });
 
 // The activity journal (docs/observability.md) in the full profile: the execution with its typed
