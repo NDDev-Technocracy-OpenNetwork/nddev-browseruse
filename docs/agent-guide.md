@@ -19,6 +19,33 @@ nddev-browseruse session close docs         # also closes the session's tabs
   only these tabs, never the owner's other tabs.
 - **Close the session when the task is done.** That closes its tabs too.
   - Pass `--keep-tabs` only when the owner should look at a result.
+
+### Inspect or recover tab ownership
+
+- `session ownership` lists durable group IDs, project, device when known, creation time, state, and counts of
+  visible and verified site tabs on the selected device. It never includes titles, URLs or
+  the secret needed to close a session. `session list` also shows terminal groups; an
+  active row with `executor: false` may still have tabs, for example after an executor crash.
+- To retain an exact-generation close handle, start the project with
+  `umask 077; nddev-browseruse session new PROJECT --recoverable > browser-owner.json`.
+  Keep the file private and out of Git. `nddev-browseruse session reclaim < browser-owner.json`
+  drains the exact live generation or closes its verified orphaned tabs after host loss.
+  A project name, group title, or public group ID is not proof for orphan close.
+- Drained close and idle expiry close verified agent tabs without moving or closing owner tabs
+  placed in their group. Following host loss, verified abandoned groups get a recovery grace
+  period (10 seconds by default) before automatic cleanup. With `--keep-tabs`, the control page
+  remains in a group marked `(kept)`; it is excluded from orphan cleanup.
+- Chrome tab IDs don't survive browser restart. A restored control marker identifies the
+  old group but does not prove which site tabs belong to it. Such groups remain quarantined
+  for owner review. Extension 0.2.6 and title-only legacy groups cannot be migrated safely;
+  never infer ownership or close their tabs from a matching name. Check `capabilities`:
+  `group_control` and `terminal_groups` are available on 0.2.11; `durable_ownership` and
+  `orphan_cleanup` require 0.2.12 on both sides.
+- `[public.lifecycle]` configures per-session, per-project, and global site-tab limits, and a
+  global warning threshold (defaults: 32, 32, 48, and 4). Kept and last-known quarantined counts
+  also contribute. At the threshold the CLI inventory warns and the browser badge changes.
+- When Full observation is enabled, `activity --all --type lifecycle` shows group lifecycle
+  records, including orphan cleanup, by group ID. It does not record page URLs or reclaim handles.
   - After five minutes without work, a session closes itself with its tabs. A running execution
     or active recording suspends this fallback; polling the service tab does not extend it.
 - **Quoting.** Wrap `-e` code in single quotes, so the shell leaves `$`, backticks and backslashes

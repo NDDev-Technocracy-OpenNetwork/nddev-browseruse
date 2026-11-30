@@ -3,8 +3,12 @@
 Local browser automation for agents you run. A Rust host and CLI connect a thin
 Bun executor to a Chromium extension through native messaging and local sockets.
 Each task works inside its own tab group in your existing browser.
-Its owner control tab shows session state and local analytics, and lets you close the group or
-keep its pages. Abandoned idle sessions are reclaimed automatically.
+Its owner control tab shows session state and local analytics, and lets you close verified agent
+tabs or keep the group. Use `session ownership` for active, kept, and abandoned groups. Cleanup
+requires extension 0.2.12 for tab-level ownership and quarantine; an older extension may not
+offer terminal group cleanup at all. Check `status` and `capabilities` for the connected browser
+and extension, the separate native host build, and the features they actually negotiated.
+Chrome-restored groups without verifiable tab membership are listed, not automatically closed.
 
 The standalone product preserves the public history of
 [NDS browser-use](https://github.com/NDDev-Technocracy-OpenNetwork-NDS/nddev-device-sync-browser-use).

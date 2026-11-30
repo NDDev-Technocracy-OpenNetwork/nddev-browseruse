@@ -184,6 +184,7 @@ struct State {
     parts: bool,
     /// A terminal release physically ends the exact browser group's resources before its ACK.
     terminal_groups: bool,
+    durable_ownership: bool,
     /// The owner's observation profile (see [`observation`]).
     observation: observation::Observation,
     /// The owner's private sites, of which the journal keeps no content (`observation::sites`).
@@ -619,6 +620,34 @@ fn tab_session(tab: i64) -> String {
     format!("nds-tab-{tab}")
 }
 
+fn recovery_digest(generation: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(generation.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn device_label() -> Option<&'static str> {
+    static LABEL: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    LABEL
+        .get_or_init(|| {
+            ["HOSTNAME", "COMPUTERNAME"]
+                .into_iter()
+                .filter_map(|name| std::env::var(name).ok())
+                .chain(std::fs::read_to_string("/etc/hostname").ok())
+                .map(|name| name.trim().to_owned())
+                .find(|name| {
+                    name.len() <= 64
+                        && name.starts_with(|c: char| c.is_ascii_alphanumeric())
+                        && name
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))
+                })
+        })
+        .as_deref()
+}
+
 fn token() -> Result<String, Refusal> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).map_err(|_| Refusal::ExecutorUnavailable)?;
@@ -861,6 +890,7 @@ impl Host {
                 state.downloads = message["downloads"].as_bool() == Some(true);
                 state.parts = message["parts"].as_bool() == Some(true);
                 state.terminal_groups = message["terminalGroups"].as_bool() == Some(true);
+                state.durable_ownership = message["durableOwnership"].as_bool() == Some(true);
                 let profile = if state.contract == Some(CONTRACT) {
                     observation::Observation::parse(&message["observation"])
                 } else {
@@ -934,6 +964,7 @@ impl Host {
                 message["group"].as_str().unwrap_or_default(),
                 message["identity"].as_str().unwrap_or_default(),
             ),
+            Some("ownership_event") => self.ownership_event(&message),
             // The extension gave up adopting a new agent tab after its retries.
             Some("adoption") => {
                 let class = match message["failure"].as_str() {
@@ -1114,6 +1145,7 @@ impl Host {
         // The session ceiling bounds this fan-out. One unresponsive generation must not delay
         // cleanup of every other abandoned group by a complete extension deadline.
         futures_util::future::join_all(idle.into_iter().map(|(project, life)| async move {
+            self.session_ownership_event(&project, &life, "idle_timeout");
             let closed = self.close_generation(&project, &life, true, true).await;
             let outcome = if closed.is_ok() { "stopped" } else { "error" };
             tracing::info!(event.name = "browser.session.idle", outcome);
@@ -1561,6 +1593,9 @@ impl Host {
                     recording_leases: true,
                     group_control: state.terminal_groups && state.contract == Some(CONTRACT),
                     terminal_groups: state.terminal_groups && state.contract == Some(CONTRACT),
+                    durable_ownership: state.durable_ownership && state.contract == Some(CONTRACT),
+                    orphan_cleanup: state.durable_ownership && state.contract == Some(CONTRACT),
+                    extension: state.extension.clone(),
                     idle_timeout_ms: self.config.lifecycle.idle_timeout_ms,
                     max_sessions: crate::protocol::MAX_SESSIONS,
                     max_tabs: crate::protocol::MAX_TABS,
@@ -1590,6 +1625,9 @@ impl Host {
                         .then_some(false),
                     executor_ready: runtime_error.map(|_| false),
                     executor_error: runtime_error.map(|error| error.code().to_owned()),
+                    group_control: None,
+                    terminal_groups: None,
+                    orphan_cleanup: None,
                 }))
             }
             Request::Update => {
@@ -1644,6 +1682,71 @@ impl Host {
                     .map(|project| view_session(&mut state, project))
                     .collect();
                 Ok(Reply::Sessions { sessions })
+            }
+            Request::Ownership => {
+                let supported = {
+                    let state = self.state();
+                    state.connected && state.contract == Some(CONTRACT) && state.durable_ownership
+                };
+                if !supported {
+                    Err(Refusal::ExtensionUnavailable)
+                } else {
+                    self.refusable(json!({ "type": "ownership" }))
+                        .await
+                        .and_then(|value| {
+                            use nddev_browseruse_contract::OwnershipState;
+                            let mut inventory: nddev_browseruse_contract::GroupInventory =
+                                serde_json::from_value(value)
+                                    .map_err(|_| Refusal::InvalidRequest)?;
+                            if inventory.groups.len() > self.config.lifecycle.groups_limit {
+                                return Err(Refusal::Capacity);
+                            }
+                            let state = self.state();
+                            for group in &mut inventory.groups {
+                                if !matches!(group.state, OwnershipState::Active) {
+                                    continue;
+                                }
+                                group.state = match state
+                                    .sessions
+                                    .get(&group.identity.project)
+                                    .filter(|session| {
+                                        session.owner_group.as_deref() == Some(&group.identity.id)
+                                    }) {
+                                    Some(session) if session.closing => OwnershipState::Closing,
+                                    Some(session)
+                                        if session.running
+                                            || session.recording.is_some()
+                                            || !session.video_leases.is_empty() =>
+                                    {
+                                        OwnershipState::Active
+                                    }
+                                    Some(_) => OwnershipState::Idle,
+                                    None => OwnershipState::Orphaned,
+                                };
+                            }
+                            Ok(Reply::Ownership(inventory))
+                        })
+                }
+            }
+            Request::Reclaim { session } => {
+                let project = session.project();
+                let generation = session.generation();
+                if !protocol::valid_project(project)
+                    || generation.len() > 128
+                    || generation.is_empty()
+                {
+                    Err(Refusal::InvalidRequest)
+                } else if let Ok(life) = self.session_life(project, Some(generation)) {
+                    self.close_generation(project, &life, true, true)
+                        .await
+                        .map(|()| Reply::Closed)
+                } else if !self.state().durable_ownership {
+                    Err(Refusal::ExtensionUnavailable)
+                } else {
+                    self.refusable(json!({
+                        "type": "reclaim", "group": project, "recovery": recovery_digest(generation),
+                    })).await.map(|_| Reply::Closed)
+                }
             }
             Request::Close {
                 project,
@@ -1859,7 +1962,8 @@ impl Host {
         // release/reuse this project while a claim is still being processed.
         let claimed = self
             .refusable_work(
-                json!({ "type": "claim", "group": project }),
+                json!({ "type": "claim", "group": project, "recovery": recovery_digest(&life.generation),
+                    "device": device_label() }),
                 Some(PendingWork::new(life.clone())),
             )
             .await;
@@ -1921,6 +2025,9 @@ impl Host {
     async fn refresh(&self, project: &str, life: &Arc<SessionLife>) -> Result<(), Refusal> {
         let started = Instant::now();
         let refreshed = self.reattach_group(project, life).await;
+        if refreshed.is_ok() {
+            self.session_ownership_event(project, life, "executor_refreshed");
+        }
         let duration_ms = started.elapsed().as_millis() as u64;
         match &refreshed {
             Ok(()) => tracing::info!(
@@ -1973,7 +2080,8 @@ impl Host {
         }
         let claimed = self
             .refusable_work(
-                json!({ "type": "claim", "group": project }),
+                json!({ "type": "claim", "group": project, "recovery": recovery_digest(&life.generation),
+                    "device": device_label() }),
                 Some(PendingWork::new(life.clone())),
             )
             .await?;
@@ -2366,6 +2474,9 @@ impl Host {
                 })
             }
             Err(refusal) => {
+                if refusal == Refusal::ExecutorUnavailable {
+                    self.session_ownership_event(project, life, "executor_lost");
+                }
                 self.stop_executor(project, life, &mut executor).await?;
                 running.finished = true;
                 Err(refusal)

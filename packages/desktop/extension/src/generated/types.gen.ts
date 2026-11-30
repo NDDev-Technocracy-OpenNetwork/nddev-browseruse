@@ -67,12 +67,15 @@ export type Capabilities = {
     browser_ready: boolean;
     cancellation: boolean;
     drained_close: boolean;
+    durable_ownership?: boolean;
+    extension?: string;
     group_control: boolean;
     host: Build;
     idle_timeout_ms: number;
     max_execution_ms: number;
     max_sessions: number;
     max_tabs: number;
+    orphan_cleanup?: boolean;
     owned_sessions: boolean;
     protocol: number;
     recording_leases: boolean;
@@ -211,8 +214,14 @@ export type GroupFailure = 'unavailable' | 'request_failed' | 'ownership_conflic
  */
 export type GroupIdentity = {
     createdAtMs: number;
+    device?: string | null;
     id: string;
     project: string;
+};
+
+export type GroupInventory = {
+    groups: Array<OwnedGroup>;
+    warning: boolean;
 };
 
 /**
@@ -256,6 +265,7 @@ export type LifecycleSettings = {
      * Recovery grace for a durable control tab whose previous host no longer owns it.
      */
     orphanGraceMs: number;
+    projectTabLimit: number;
     /**
      * An active video renews its reservation at this interval, outside execution requests.
      */
@@ -264,13 +274,23 @@ export type LifecycleSettings = {
      * A lost recording owner cannot keep its session alive beyond this reservation.
      */
     recordingLeaseMs: number;
+    sessionTabLimit: number;
     /**
      * Maximum interval between the host's cleanup passes.
      */
     sweepIntervalMs: number;
+    totalTabLimit: number;
+    warningTabs: number;
 };
 
 export type Observation = 'full' | 'standard' | 'off';
+
+export type OwnedGroup = {
+    identity: GroupIdentity;
+    state: OwnershipState;
+    tabs: number;
+    verifiedTabs: number;
+};
 
 export type OwnerRecent = {
     error?: string | null;
@@ -284,6 +304,8 @@ export type OwnerRecording = {
     message?: string | null;
     recording?: boolean | null;
 };
+
+export type OwnershipState = 'active' | 'idle' | 'closing' | 'orphaned' | 'quarantined' | 'kept';
 
 export type RecorderSettings = {
     frameBytes: number;

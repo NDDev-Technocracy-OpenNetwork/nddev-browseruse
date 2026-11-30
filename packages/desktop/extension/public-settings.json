@@ -4,6 +4,10 @@
     "sweepIntervalMs": 1000,
     "orphanGraceMs": 10000,
     "groupsLimit": 32,
+    "sessionTabLimit": 32,
+    "projectTabLimit": 32,
+    "totalTabLimit": 48,
+    "warningTabs": 4,
     "recordingHeartbeatMs": 10000,
     "recordingLeaseMs": 30000
   },

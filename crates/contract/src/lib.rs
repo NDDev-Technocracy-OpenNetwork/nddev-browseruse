@@ -14,8 +14,9 @@ mod capture;
 pub use capture::{CaptureFailure, CaptureReply, CaptureRequest};
 mod lifecycle;
 pub use lifecycle::{
-    GroupDashboard, GroupFailure, GroupIdentity, GroupMetrics, GroupPhase, GroupStatus,
-    LifecycleSettings, VideoLeaseFailure, VideoLeaseReply, VideoLeaseRequest,
+    GroupDashboard, GroupFailure, GroupIdentity, GroupInventory, GroupMetrics, GroupPhase,
+    GroupStatus, LifecycleSettings, OwnershipState, VideoLeaseFailure, VideoLeaseReply,
+    VideoLeaseRequest,
 };
 mod native;
 pub use native::{AdbSettings, NativeSettings};
@@ -208,6 +209,9 @@ pub struct OwnerRecent {
         VideoLeaseReply,
         GroupStatus,
         GroupIdentity,
+        GroupInventory,
+        lifecycle::OwnedGroup,
+        lifecycle::OwnershipState,
         GroupDashboard,
         BadgeColors,
         ExecutorSettings,
@@ -246,6 +250,10 @@ idleTimeoutMs = 300000
 sweepIntervalMs = 1000
 orphanGraceMs = 10000
 groupsLimit = 32
+sessionTabLimit = 32
+projectTabLimit = 32
+totalTabLimit = 48
+warningTabs = 4
 recordingHeartbeatMs = 10000
 recordingLeaseMs = 30000
 [phone_link]

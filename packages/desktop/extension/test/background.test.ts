@@ -106,6 +106,7 @@ class Browser {
       this.tabs.set(id, { id, groupId, windowId: 1, url: "https://example.test/" });
   }
   readonly groups: Record<string, number>;
+  sessionStorage: Record<string, unknown> = {};
 
   tab(id: number): Tab {
     const tab = this.tabs.get(id);
@@ -162,7 +163,11 @@ class Browser {
             Object.assign(this.stored, values);
           },
         },
-        session: { get: async () => ({ groups: this.groups }), set: async () => {} },
+        session: {
+          get: async () => ({ groups: this.groups, ...this.sessionStorage }),
+          set: async (values: Record<string, unknown>) =>
+            Object.assign(this.sessionStorage, values),
+        },
       },
       action: {
         setBadgeText: async ({ text }: { text: string }) => {
@@ -353,6 +358,10 @@ const fixtureConfig = {
     sweepIntervalMs: 1000,
     orphanGraceMs: 10000,
     groupsLimit: 32,
+    sessionTabLimit: 32,
+    projectTabLimit: 32,
+    totalTabLimit: 48,
+    warningTabs: 4,
     recordingHeartbeatMs: 10000,
     recordingLeaseMs: 30000,
   },
@@ -466,7 +475,7 @@ test("a control tab that has not committed its URL is already excluded from agen
   expect([...browser.sessions]).toEqual([1]);
 });
 
-test("a control tab never becomes an agent target and handoff keeps ordinary ungrouped pages", async () => {
+test("a control tab never becomes an agent target and handoff retains the marked group", async () => {
   const { browser, send } = await worker({ p: P }, [[1, P]]);
   const claim = await send({ type: "claim", group: "p" })();
   expect((claim.result as { tabs: unknown[] }).tabs).toHaveLength(1);
@@ -475,10 +484,12 @@ test("a control tab never becomes an agent target and handoff keeps ordinary ung
   expect(browser.sessions.has(anchor?.id ?? -1)).toBe(false);
   const result = await send({ type: "release", group: "p", close: false, handoff: true })();
   expect(result.result).toEqual({ released: true });
-  expect(browser.tab(1).groupId).toBe(-1);
-  expect(browser.tabs.has(anchor?.id ?? -1)).toBe(false);
+  expect(browser.tab(1).groupId).toBe(P);
+  expect(browser.tabs.has(anchor?.id ?? -1)).toBe(true);
   expect(browser.sessions.size).toBe(0);
-  expect(browser.stored.ownedGroups).toEqual({ schema: 1, groups: [] });
+  expect((await send({ type: "ownership" })()).result).toMatchObject({
+    groups: [{ state: "kept" }],
+  });
 });
 
 function managed(browser: Browser, groups = new Map<string, number>()) {
@@ -495,7 +506,7 @@ function managed(browser: Browser, groups = new Map<string, number>()) {
   };
 }
 
-test("recovery uses the durable control tab after browser group IDs change", async () => {
+test("browser restore without tab membership quarantines the group instead of guessing", async () => {
   const browser = new Browser({}, [
     [1, P],
     [2, Q],
@@ -503,20 +514,26 @@ test("recovery uses the durable control tab after browser group IDs change", asy
   const first = managed(browser, new Map([["p", P]]));
   await first.groups.load();
   await first.groups.ensure("p");
+  const identity = first.groups.live("p");
+  if (!identity) throw new Error("group missing");
+  await first.groups.remember(identity.id, 1);
   const anchor = [...browser.tabs.values()].find((tab) => tab.url.includes("group.html#"));
   expect(anchor).toBeDefined();
   // A whole browser restart has a fresh numeric ID and no storage.session mapping.
   for (const tab of browser.tabs.values()) if (tab.groupId === P) tab.groupId = 778;
+  browser.sessionStorage = {};
   const restored = managed(browser);
   await restored.groups.load();
   await restored.groups.recover();
-  expect(browser.tabs.has(1)).toBe(false);
-  expect(browser.tabs.has(anchor?.id ?? -1)).toBe(false);
+  expect(browser.tabs.has(1)).toBe(true);
+  expect(browser.tabs.has(anchor?.id ?? -1)).toBe(true);
   expect(browser.tabs.has(2)).toBe(true);
-  expect(browser.stored.ownedGroups).toEqual({ schema: 1, groups: [] });
+  expect(await restored.groups.inventory()).toMatchObject({
+    groups: [{ state: "quarantined", tabs: 1, verifiedTabs: 0 }],
+  });
 });
 
-test("worker recovery retires idle legacy groups with a retained session-storage mapping", async () => {
+test("worker recovery never closes tabs based on a legacy numeric group mapping", async () => {
   const browser = new Browser({}, [
     [1, P],
     [2, Q],
@@ -524,9 +541,39 @@ test("worker recovery retires idle legacy groups with a retained session-storage
   const owner = managed(browser, new Map([["old-task", P]]));
   await owner.groups.load();
   await owner.groups.recover();
-  expect(browser.tabs.has(1)).toBe(false);
+  expect(browser.tabs.has(1)).toBe(true);
   expect(browser.tabs.has(2)).toBe(true);
-  expect(browser.stored.ownedGroups).toEqual({ schema: 1, groups: [] });
+  expect(browser.actions).toEqual([]);
+});
+
+test("one-tab projects share the global warning and capacity", async () => {
+  const browser = new Browser({}, []);
+  const groups = new Groups(
+    {
+      ...fixtureConfig.lifecycle,
+      sessionTabLimit: 1,
+      projectTabLimit: 1,
+      totalTabLimit: 3,
+      warningTabs: 2,
+    },
+    new Map(),
+    () => {},
+    () => {},
+    browser.api() as unknown as typeof chrome,
+  );
+  await groups.load();
+  for (const project of ["first", "second", "third", "fourth"]) {
+    await groups.ensure(project);
+    const identity = groups.live(project);
+    if (!identity) throw new Error("missing group");
+    if (project === "fourth") {
+      await expect(groups.remember(identity.id, 200)).rejects.toThrow("group_capacity");
+      continue;
+    }
+    const tab = 200 + ["first", "second", "third"].indexOf(project);
+    await groups.remember(identity.id, tab);
+    expect((await groups.inventory()).warning).toBe(project !== "first");
+  }
 });
 
 test("recovery retains its marker record while a browser window has not restored yet", async () => {
@@ -547,9 +594,11 @@ test("recovery retains its marker record while a browser window has not restored
   expect((browser.stored.ownedGroups as { groups: unknown[] }).groups).toHaveLength(1);
   for (const tab of saved) browser.tabs.set(tab.id, tab);
   await recovered.groups.recover();
-  expect(browser.tabs.has(1)).toBe(false);
+  expect(browser.tabs.has(1)).toBe(true);
   expect(browser.tabs.has(2)).toBe(true);
-  expect(browser.stored.ownedGroups).toEqual({ schema: 1, groups: [] });
+  expect(await recovered.groups.inventory()).toMatchObject({
+    groups: [{ state: "orphaned", tabs: 1, verifiedTabs: 0 }],
+  });
 });
 
 test("taking back or navigating the control tab ends its old group without deleting that tab", async () => {
@@ -573,8 +622,7 @@ test("taking back or navigating the control tab ends its old group without delet
       browser.tabs.delete(anchor.id);
       owner.groups.removed(anchor.id);
     }
-    await until(() => !browser.tabs.has(1));
-    await until(() => owner.groups.identity(anchor.url.split("#")[1] ?? "") === undefined);
+    expect(browser.tabs.has(1)).toBe(true);
     expect(owner.stopped).toEqual(["p"]);
     expect(browser.tabs.has(2)).toBe(true);
     if (action !== "remove") expect(browser.tabs.has(anchor.id)).toBe(true);
@@ -598,12 +646,12 @@ test("owner changes during control-tab retirement preserve that tab", async () =
       else if (action === "window") anchor.windowId = 2;
       else anchor.url = "https://example.test/owner";
     };
-    await owner.groups.close("p", true);
-    expect(browser.tabs.has(1)).toBe(false);
+    await owner.groups.closeId(anchor.url.split("#")[1] ?? "", true);
+    expect(browser.tabs.has(1)).toBe(true);
     expect(browser.tabs.has(2)).toBe(true);
     expect(browser.tabs.has(anchor.id)).toBe(true);
     expect(browser.actions).not.toContain(`remove ${anchor.id}`);
-    expect(browser.stored.ownedGroups).toEqual({ schema: 1, groups: [] });
+    expect(await owner.groups.inventory()).toMatchObject({ groups: [] });
   }
 });
 
@@ -627,16 +675,26 @@ test("duplicated markers make recovery non-destructive and refuse a replacement 
   expect(browser.actions).toEqual([]);
 });
 
-test("a lost host removes its abandoned group tabs and preserves a tab the owner took back", async () => {
+test("a lost host leaves verified membership for reclaim and does not touch owner tabs", async () => {
   const { browser, send } = await worker({ p: P }, [
     [1, P],
     [2, P],
   ]);
-  await send({ type: "claim", group: "p" })();
+  const recovery = "a".repeat(64);
+  await send({ type: "claim", group: "p", recovery })();
+  await send({ type: "open", group: "p", url: "about:blank" })();
   browser.move(2, -1);
   browser.port.onDisconnect.fire();
-  await until(() => !browser.tabs.has(1));
-  expect(browser.actions).toContain("remove 1");
+  await until(() => browser.sessions.size === 0);
+  const restored = managed(browser);
+  await restored.groups.load();
+  expect(await restored.groups.inventory()).toMatchObject({
+    groups: [{ state: "orphaned", verifiedTabs: 1 }],
+  });
+  await expect(restored.groups.reclaim("p", "b".repeat(64))).rejects.toThrow();
+  await restored.groups.reclaim("p", recovery);
+  expect(browser.actions).toContain("remove 101");
+  expect(browser.tabs.has(1)).toBe(true);
   expect(browser.tabs.has(2)).toBe(true);
   expect(browser.sessions.size).toBe(0);
 });
@@ -776,7 +834,7 @@ test("a closing release never closes a tab the owner took back", async () => {
   expect(await send({ type: "release", group: "p", close: true })()).toMatchObject({
     result: { released: true },
   });
-  expect(browser.actions).toContain("remove 2");
+  expect(browser.actions).not.toContain("remove 2");
   expect(browser.actions).not.toContain("remove 1");
   expect(browser.tabs.has(1)).toBe(true);
   expect(browser.sessions.size).toBe(0);
@@ -1456,20 +1514,21 @@ test("a download that finished before its agent tab announced it still goes to t
 // A tab an agent tab opened closes once its download starts, before any debugger reaches it; its
 // download is reported on the opener, and its own events never reach the host.
 test("a download from a tab an agent tab opened is reported on the opener", async () => {
-  const { browser, send } = await worker({ p: P }, [[1, P]]);
+  const { browser, send } = await worker({ p: P }, []);
   await send({ type: "claim", group: "p" })();
-  browser.navigationTarget.fire({ sourceTabId: 1, tabId: 30, url: "https://example.test/file" });
+  await send({ type: "open", group: "p", url: "about:blank" })();
+  browser.navigationTarget.fire({ sourceTabId: 101, tabId: 30, url: "https://example.test/file" });
   browser.download(6, "https://example.test/file");
   browser.finish(6, "/home/owner/Downloads/file.csv");
   await until(() => browser.posted.find((posted) => posted.type === "download"));
-  const events = browser.posted.filter((posted) => posted.type === "event" && posted.tab === 1);
+  const events = browser.posted.filter((posted) => posted.type === "event" && posted.tab === 101);
   expect(events.map((event) => event.method)).toEqual([
     "Page.downloadWillBegin",
     "Page.downloadProgress",
   ]);
   const [begun, ended] = events.map((event) => event.params as Record<string, unknown>);
   expect(begun).toMatchObject({
-    frameId: "t1",
+    frameId: "t101",
     url: "https://example.test/file",
     suggestedFilename: "file.csv",
   });

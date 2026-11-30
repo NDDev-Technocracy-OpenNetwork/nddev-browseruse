@@ -21,6 +21,9 @@ const USAGE: &str = "usage:
   nddev-browseruse [--device <name>] update
   nddev-browseruse [--device <name>] session new <project>
   nddev-browseruse [--device <name>] session list
+  nddev-browseruse [--device <name>] session ownership
+  nddev-browseruse [--device <name>] session new <project> --recoverable
+  nddev-browseruse [--device <name>] session reclaim < <private-recovery-file>
   nddev-browseruse [--device <name>] session close <project> [--keep-tabs]
   nddev-browseruse [--device <name>] -s <project> (-e <code> | -f <file> | -f -) [--timeout <ms, at most 25000>] [--expect <target>:<document>] [--json]
   nddev-browseruse [--device <name>] -s <project> artifact (list | <path> [--output <file>])
@@ -463,6 +466,15 @@ async fn remote(name: &str, words: &[&str]) -> ExitCode {
             output = Some(PathBuf::from(file));
         }
         ["-s", _, "artifact" | "recorder" | "activity", ..] => {}
+        ["session", "reclaim"] => {
+            let Some(bytes) = recovery_input() else {
+                return usage();
+            };
+            let Ok(handle) = String::from_utf8(bytes) else {
+                return usage();
+            };
+            input = Some(handle);
+        }
         ["-s", project, rest @ ..] => {
             let Some(execution) = Execution::parse(rest) else {
                 return usage();
@@ -723,6 +735,14 @@ fn host_error(error: &host::HostError) -> &'static str {
 }
 
 #[cfg(any(unix, windows))]
+fn recovery_input() -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::io::stdin().take(4097).read_to_end(&mut bytes).ok()?;
+    (bytes.len() <= 4096).then_some(bytes)
+}
+
+#[cfg(any(unix, windows))]
 async fn client(words: &[&str]) -> ExitCode {
     let client = match BrowserUseClient::for_current_user() {
         Ok(client) => client,
@@ -734,10 +754,19 @@ async fn client(words: &[&str]) -> ExitCode {
             .capabilities(cancellation)
             .await
             .map(|value| print(&value)),
-        ["status"] => client
-            .status(cancellation)
-            .await
-            .map(|status| print(&status)),
+        ["status"] => match client.status(cancellation.clone()).await {
+            Ok(mut status) => {
+                let capabilities = client.capabilities(cancellation).await.ok();
+                status.group_control = Some(capabilities.as_ref().is_some_and(|c| c.group_control));
+                status.terminal_groups =
+                    Some(capabilities.as_ref().is_some_and(|c| c.terminal_groups));
+                status.orphan_cleanup =
+                    Some(capabilities.as_ref().is_some_and(|c| c.orphan_cleanup));
+                print(&status);
+                Ok(())
+            }
+            Err(error) => Err(error),
+        },
         ["update"] => client.update(cancellation).await.map(|(reload, restart)| {
             print(&serde_json::json!({ "reload": reload, "restart": restart }))
         }),
@@ -745,10 +774,72 @@ async fn client(words: &[&str]) -> ExitCode {
             .open(project, cancellation)
             .await
             .map(|session| print(&session)),
-        ["session", "list"] => client
-            .sessions(cancellation)
-            .await
-            .map(|sessions| print(&sessions)),
+        ["session", "new", project, "--recoverable"] => {
+            match client.create_owned(project, cancellation.clone()).await {
+                Ok(session) => {
+                    if let Err(error) = client.open_owned(&session, cancellation).await {
+                        return failed(&error);
+                    }
+                    print(&session);
+                    Ok(())
+                }
+                Err(error) => Err(error),
+            }
+        }
+        ["session", "reclaim"] => {
+            let Some(bytes) = recovery_input() else {
+                return usage();
+            };
+            let Ok(session) = serde_json::from_slice(&bytes) else {
+                return usage();
+            };
+            client
+                .reclaim(&session, cancellation)
+                .await
+                .map(|()| print(&serde_json::json!({ "reclaimed": true })))
+        }
+        ["session", "ownership"] => client.ownership(cancellation).await.map(|inventory| {
+            if inventory.warning {
+                eprintln!("Warning: browseruse tab count has reached the configured threshold.");
+            }
+            print(&inventory)
+        }),
+        ["session", "list"] => match client.sessions(cancellation.clone()).await {
+            Ok(sessions) => {
+                let mut rows: Vec<_> = sessions.iter().map(|row| serde_json::json!(row)).collect();
+                match client.ownership(cancellation).await {
+                    Ok(inventory) => {
+                        if inventory.warning {
+                            eprintln!(
+                                "Warning: browseruse tab count has reached the configured threshold."
+                            );
+                        }
+                        for group in inventory.groups {
+                            if matches!(
+                                group.state,
+                                nddev_browseruse_contract::OwnershipState::Active
+                                    | nddev_browseruse_contract::OwnershipState::Idle
+                            ) {
+                                continue;
+                            }
+                            rows.push(serde_json::json!({
+                                "project": group.identity.project, "tabs": group.tabs,
+                                "executor": false, "ownership": group,
+                            }));
+                        }
+                    }
+                    Err(Error::Refused(
+                        protocol::Refusal::ExtensionUnavailable | protocol::Refusal::InvalidRequest,
+                    )) => {
+                        eprintln!("Browser extension does not expose durable tab ownership.");
+                    }
+                    Err(error) => return failed(&error),
+                }
+                print(&rows);
+                Ok(())
+            }
+            Err(error) => Err(error),
+        },
         // Closing a session closes its tabs unless the agent keeps them for the owner;
         // `--close-tabs` stays accepted for scripts written before that was the default.
         ["session", "close", project] | ["session", "close", project, "--close-tabs"] => client

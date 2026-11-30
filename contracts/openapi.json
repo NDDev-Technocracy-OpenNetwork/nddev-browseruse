@@ -209,6 +209,12 @@
           "drained_close": {
             "type": "boolean"
           },
+          "durable_ownership": {
+            "type": "boolean"
+          },
+          "extension": {
+            "type": "string"
+          },
           "group_control": {
             "type": "boolean"
           },
@@ -232,6 +238,9 @@
           "max_tabs": {
             "type": "integer",
             "minimum": 0
+          },
+          "orphan_cleanup": {
+            "type": "boolean"
           },
           "owned_sessions": {
             "type": "boolean"
@@ -654,11 +663,36 @@
             "format": "int64",
             "minimum": 0
           },
+          "device": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "id": {
             "type": "string"
           },
           "project": {
             "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "GroupInventory": {
+        "type": "object",
+        "required": [
+          "warning",
+          "groups"
+        ],
+        "properties": {
+          "groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OwnedGroup"
+            }
+          },
+          "warning": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false
@@ -767,6 +801,10 @@
           "sweepIntervalMs",
           "orphanGraceMs",
           "groupsLimit",
+          "sessionTabLimit",
+          "projectTabLimit",
+          "totalTabLimit",
+          "warningTabs",
           "recordingHeartbeatMs",
           "recordingLeaseMs"
         ],
@@ -788,6 +826,10 @@
             "description": "Recovery grace for a durable control tab whose previous host no longer owns it.",
             "minimum": 0
           },
+          "projectTabLimit": {
+            "type": "integer",
+            "minimum": 0
+          },
           "recordingHeartbeatMs": {
             "type": "integer",
             "format": "int64",
@@ -800,10 +842,22 @@
             "description": "A lost recording owner cannot keep its session alive beyond this reservation.",
             "minimum": 0
           },
+          "sessionTabLimit": {
+            "type": "integer",
+            "minimum": 0
+          },
           "sweepIntervalMs": {
             "type": "integer",
             "format": "int64",
             "description": "Maximum interval between the host's cleanup passes.",
+            "minimum": 0
+          },
+          "totalTabLimit": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "warningTabs": {
+            "type": "integer",
             "minimum": 0
           }
         },
@@ -816,6 +870,32 @@
           "standard",
           "off"
         ]
+      },
+      "OwnedGroup": {
+        "type": "object",
+        "required": [
+          "identity",
+          "state",
+          "tabs",
+          "verifiedTabs"
+        ],
+        "properties": {
+          "identity": {
+            "$ref": "#/components/schemas/GroupIdentity"
+          },
+          "state": {
+            "$ref": "#/components/schemas/OwnershipState"
+          },
+          "tabs": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "verifiedTabs": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
       },
       "OwnerRecent": {
         "type": "object",
@@ -875,6 +955,17 @@
           }
         },
         "additionalProperties": false
+      },
+      "OwnershipState": {
+        "type": "string",
+        "enum": [
+          "active",
+          "idle",
+          "closing",
+          "orphaned",
+          "quarantined",
+          "kept"
+        ]
       },
       "RecorderSettings": {
         "type": "object",
