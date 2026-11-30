@@ -877,6 +877,7 @@ impl Host {
         match message["type"].as_str() {
             Some("result") => self.on_result(&message),
             Some("event") => self.on_event(message),
+            Some("event_omitted") => self.record_omitted_event(&message),
             // Events the worker sent together, in their order.
             Some("events") => {
                 let mut message = message;

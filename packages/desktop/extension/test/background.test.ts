@@ -1158,6 +1158,41 @@ test("oversized request bodies are omitted and later events and replies still ar
   ]);
 });
 
+test("a large WebSocket event leaves a content-free marker and the other session keeps running", async () => {
+  const { browser, send } = await worker({ p: P, q: Q }, [
+    [1, P],
+    [2, Q],
+  ]);
+  await send({ type: "claim", group: "p" })();
+  await send({ type: "claim", group: "q" })();
+  await popup(browser, { type: "accept", profile: "full" });
+  browser.port.onMessage.fire({ type: "features", batches: true });
+
+  const method = "Network.webSocketFrameReceived";
+  const start = browser.posted.length;
+  browser.events.cdp.fire({ tabId: 1 }, method, {
+    requestId: "synthetic-request",
+    response: { payloadData: "x".repeat(fixtureConfig.extensionMessageBytes + 1) },
+  });
+  browser.events.cdp.fire({ tabId: 2 }, method, {
+    requestId: "next",
+    response: { payloadData: "small" },
+  });
+  await send({ type: "tabs", tabs: [2] })();
+
+  const messages = browser.posted.slice(start);
+  expect(messages.map((message) => message.type)).toEqual(["event_omitted", "event", "result"]);
+  expect(messages[0]).toEqual({
+    type: "event_omitted",
+    tab: 1,
+    method,
+    sizeClass: "over_native_limit",
+    omitted: "too_large",
+  });
+  expect(messages[1]).toMatchObject({ method, tab: 2, params: { requestId: "next" } });
+  expect(browser.sessions.has(2)).toBe(true);
+});
+
 test("event batches are split by their serialized UTF-8 bytes", async () => {
   const { browser, send } = await worker({ p: P }, [[1, P]]);
   await send({ type: "claim", group: "p" })();

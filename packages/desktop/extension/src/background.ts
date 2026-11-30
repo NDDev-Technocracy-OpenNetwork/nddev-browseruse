@@ -342,7 +342,13 @@ const encoder = new TextEncoder();
 const batchEnvelopeBytes = JSON.stringify({ type: "events", events: [] }).length;
 const inlineRequestBodyBytes = 256 * 1024;
 
-type CdpEvent = { type: "event"; method: string; params?: unknown } & Record<string, unknown>;
+type CdpEvent = {
+  type: "event";
+  tab: number;
+  method: string;
+  params?: unknown;
+  session?: string | undefined;
+};
 
 let batches = false;
 let batch: CdpEvent[] = [];
@@ -414,7 +420,17 @@ function omitLargeInlineBody(event: CdpEvent): CdpEvent {
 function forward(event: CdpEvent): void {
   const bounded = omitLargeInlineBody(event);
   const bytes = wireSize(bounded);
-  if (bytes > config.extensionMessageBytes) return;
+  if (bytes > config.extensionMessageBytes) {
+    if (observation === "full")
+      send({
+        type: "event_omitted",
+        method: event.method,
+        tab: event.tab,
+        sizeClass: "over_native_limit",
+        omitted: "too_large",
+      });
+    return;
+  }
   if (!batches || batchEnvelopeBytes + bytes > config.batchBytes) {
     flush();
     post(bounded, bytes);

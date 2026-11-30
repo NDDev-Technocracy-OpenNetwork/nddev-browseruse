@@ -99,7 +99,7 @@ fn url(value: &Value) -> Option<Value> {
 /// What the journal keeps of a private site's record: that it happened, when, in which execution,
 /// page and tab, and its outcome; never a URL, text, value, locator, code, output or body. Console
 /// messages, toasts, dialogs and page errors of such a site are not kept at all.
-fn bare(raw: &Value) -> Option<Map<String, Value>> {
+fn bare(raw: &Value, private: bool) -> Option<Map<String, Value>> {
     let kind = raw["type"].as_str()?;
     if matches!(
         kind,
@@ -128,7 +128,19 @@ fn bare(raw: &Value) -> Option<Map<String, Value>> {
             record.insert(field.into(), value);
         }
     }
-    record.insert("private".into(), true.into());
+    if kind == "event-omitted" {
+        if !record.contains_key("method")
+            || raw["omitted"] != "too_large"
+            || raw["sizeClass"] != "over_native_limit"
+        {
+            return None;
+        }
+        record.insert("omitted".into(), "too_large".into());
+        record.insert("sizeClass".into(), "over_native_limit".into());
+    }
+    if private {
+        record.insert("private".into(), true.into());
+    }
     Some(record)
 }
 
@@ -211,8 +223,9 @@ impl Writer {
 
     /// Writes one raw record of the executor or the host, if the journal keeps it.
     pub fn ingest(&mut self, raw: &Value, now: Instant) {
-        if self.private(raw) {
-            if let Some(mut record) = bare(raw) {
+        let private = self.private(raw);
+        if private || raw["type"] == "event-omitted" {
+            if let Some(mut record) = bare(raw, private) {
                 self.flush();
                 self.sequence += 1;
                 record.insert("seq".into(), self.sequence.into());

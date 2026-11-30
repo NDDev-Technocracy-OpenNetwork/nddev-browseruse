@@ -301,6 +301,39 @@ impl Host {
         answer.unwrap_or_else(|_| json!({ "error": "unavailable" }))
     }
 
+    /// Keep an omission separate from CDP traffic, where an event without its parameters is invalid.
+    pub(super) fn record_omitted_event(&self, message: &Value) {
+        let (Some(tab), Some(method)) = (message["tab"].as_i64(), message["method"].as_str())
+        else {
+            return;
+        };
+        if method.len() > 64
+            || message["omitted"] != "too_large"
+            || message["sizeClass"] != "over_native_limit"
+        {
+            return;
+        }
+        let mut state = self.state();
+        let Some(entry) = state.tabs.get(&tab) else {
+            return;
+        };
+        let project = entry.project.clone();
+        let raw = json!({
+            "type": "event-omitted",
+            "tab": tab,
+            "method": method,
+            "sizeClass": "over_native_limit",
+            "omitted": "too_large"
+        });
+        Self::journal(
+            &mut state,
+            &self.config.activity,
+            &project,
+            &[raw],
+            &self.config.diagnostics,
+        );
+    }
+
     /// Writes records the host itself observed, in the full profile only.
     pub(super) fn journal(
         state: &mut State,
