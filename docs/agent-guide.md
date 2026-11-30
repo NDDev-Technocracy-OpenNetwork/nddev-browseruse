@@ -17,7 +17,8 @@ nddev-browseruse session close docs         # also closes the session's tabs
 - **One session per task.** Name it with a short word for the task or site, such as `docs`,
   `shop` or `github`. Its tabs live in a Chrome tab group of that name. `context.pages()` lists
   only these tabs, never the owner's other tabs.
-- **Close the session when the task is done.** That closes its tabs too.
+- **Close your session before your step ends**, because you cannot reclaim it if Chrome
+  restarts or the owner switches browser control off.
   - Pass `--keep-tabs` only when the owner should look at a result.
 
 ### Inspect or recover tab ownership
