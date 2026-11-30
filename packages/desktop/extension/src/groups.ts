@@ -3,6 +3,7 @@ import type { GroupIdentity, GroupInventory, LifecycleSettings } from "./generat
 const STORAGE = "ownedGroups";
 // The v0.2.12 membership mixed creation proof with inferred popup ownership.
 const MEMBERS = "createdGroupMembers";
+const ANCHORS = "createdGroupAnchors";
 const PAGE = "group.html";
 const validDevice = (value: unknown): value is string =>
   typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(value);
@@ -24,8 +25,7 @@ type OwnershipEvent =
   | "closed"
   | "kept";
 
-/** Chrome group IDs are session-local. A registry entry plus exactly one control tab proves
- * recovery ownership; neither a group title nor an old numeric ID is enough. */
+/** The marker locates the group. Only this browser session's creation records grant authority. */
 export class Groups {
   private readonly conflicts = new Set<string>();
   private readonly identities = new Map<string, GroupIdentity>();
@@ -94,6 +94,7 @@ export class Groups {
     const write = this.saving.then(() =>
       this.browser.storage.session.set({
         [MEMBERS]: Object.fromEntries([...this.members].map(([id, tabs]) => [id, [...tabs]])),
+        [ANCHORS]: Object.fromEntries(this.anchors),
       }),
     );
     this.saving = write.catch(() => undefined);
@@ -168,7 +169,8 @@ export class Groups {
         }
       }
     }
-    const membership: unknown = (await chrome.storage.session.get(MEMBERS))[MEMBERS];
+    const proof = await chrome.storage.session.get([MEMBERS, ANCHORS]);
+    const membership: unknown = proof[MEMBERS];
     if (typeof membership === "object" && membership !== null) {
       for (const [id, tabs] of Object.entries(membership)) {
         if (
@@ -178,6 +180,13 @@ export class Groups {
           tabs.every((tab) => Number.isSafeInteger(tab) && tab >= 0)
         )
           this.members.set(id, new Set(tabs as number[]));
+      }
+    }
+    const anchors: unknown = proof[ANCHORS];
+    if (typeof anchors === "object" && anchors !== null) {
+      for (const [id, tab] of Object.entries(anchors)) {
+        if (this.identities.has(id) && Number.isSafeInteger(tab) && tab >= 0)
+          this.anchors.set(id, tab);
       }
     }
     await this.discover();
@@ -213,7 +222,7 @@ export class Groups {
         live: false,
       });
       this.orphaned.set(identity.id, Date.now());
-      this.event(identity, this.members.has(identity.id) ? "orphaned" : "quarantined");
+      this.event(identity, this.provesAnchor(identity.id, anchor.id) ? "orphaned" : "quarantined");
     }
   }
 
@@ -233,6 +242,10 @@ export class Groups {
 
   owns(id: string | undefined, tab: number): boolean {
     return id !== undefined && this.members.get(id)?.has(tab) === true;
+  }
+
+  private provesAnchor(id: string, tab: number | undefined): boolean {
+    return tab !== undefined && this.members.has(id) && this.anchors.get(id) === tab;
   }
 
   async area(id: string): Promise<{ id: number; windowId: number } | undefined> {
@@ -351,7 +364,7 @@ export class Groups {
             ? "kept"
             : anchors.length > 1 ||
                 this.conflicts.has(id) ||
-                !this.members.has(id) ||
+                !this.provesAnchor(id, anchor?.id) ||
                 area === undefined
               ? "quarantined"
               : binding?.live
@@ -376,7 +389,7 @@ export class Groups {
       !entry ||
       entry.live ||
       this.kept.has(entry.identity.id) ||
-      !this.members.has(entry.identity.id)
+      !this.provesAnchor(entry.identity.id, entry.anchor)
     )
       throw new Error("group_ownership_conflict");
     await this.finish(entry, true);
@@ -459,6 +472,7 @@ export class Groups {
     // Chrome can still report about:blank until the requested control page commits. Its tab ID
     // is already reserved for the owner, including group events emitted before group() returns.
     this.anchors.set(identity.id, tab.id);
+    await this.persistMembers();
     const group = await chrome.tabs.group({ tabIds: [tab.id] });
     const binding = { identity, group, anchor: tab.id, live: true };
     this.bindings.set(identity.id, binding);
@@ -495,6 +509,7 @@ export class Groups {
     // Multiple control tabs mean conflicting/duplicated ownership. Keep the area intact.
     const markers = tabs.filter((tab) => this.isControl(tab.pendingUrl ?? tab.url));
     if (
+      !this.provesAnchor(identity, binding.anchor) ||
       all.filter((tab) => this.marker(tab.pendingUrl ?? tab.url) === identity).length !== 1 ||
       markers.length !== 1 ||
       markers[0]?.id !== binding.anchor ||
@@ -614,7 +629,7 @@ export class Groups {
           const since = this.orphaned.get(id);
           return (
             !binding.live &&
-            this.members.has(id) &&
+            this.provesAnchor(id, binding.anchor) &&
             !this.kept.has(id) &&
             since !== undefined &&
             Date.now() - since >= this.limits.orphanGraceMs

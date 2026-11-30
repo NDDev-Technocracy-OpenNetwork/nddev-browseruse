@@ -612,6 +612,25 @@ test("membership from a release that inferred popup ownership cannot authorize c
   expect(browser.actions).not.toContain("remove 101");
 });
 
+test("a copied control marker is not proof that the session created that tab", async () => {
+  const { browser, send } = await worker({ p: P }, []);
+  const recovery = "a".repeat(64);
+  await send({ type: "claim", group: "p", recovery })();
+  await send({ type: "open", group: "p", url: "about:blank" })();
+  const anchor = browser.tab(100);
+  browser.tabs.delete(anchor.id);
+  browser.tabs.set(30, { ...anchor, id: 30 });
+  const restored = managed(browser);
+  await restored.groups.load();
+  expect(await restored.groups.inventory()).toMatchObject({
+    groups: [{ state: "quarantined", tabs: 1 }],
+  });
+  await expect(restored.groups.reclaim("p", recovery)).rejects.toThrow();
+  await restored.groups.recover();
+  expect(browser.tabs.has(30)).toBe(true);
+  expect(browser.tabs.has(101)).toBe(true);
+});
+
 test("one-tab projects share the global warning and capacity", async () => {
   const browser = new Browser({}, []);
   const groups = new Groups(

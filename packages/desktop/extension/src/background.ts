@@ -1048,13 +1048,13 @@ function attach(tab: number, life: Life): Promise<unknown> {
         void badge();
         restore.startSession(tab);
         await remember(tab, () => usable(tab) === attachment);
-      } else if (attachment.revoked || attachment.pending) {
-        throw new Refusal("target_closed");
       }
+      if (usable(tab) !== attachment || lives.get(life.group) !== life)
+        throw new Refusal("target_closed");
       const info = (await command({ tabId: tab }, "Target.getTargetInfo")) as {
         targetInfo: { targetId?: string };
       };
-      // A claim or an adoption reports only the attachment it holds now: the same record, of the
+      // A claim or an open reports only the attachment it holds now: the same record, of the
       // group's current open life, neither moved out nor still unconfirmed.
       if (usable(tab) !== attachment || lives.get(life.group) !== life)
         throw new Refusal("target_closed");
@@ -1128,17 +1128,17 @@ async function removeForeignFrames(
   attachment?: Attachment,
 ): Promise<void> {
   const current = await chrome.tabs.get(tab).catch(() => undefined);
-  const admitted =
+  const authorized = () =>
     current !== undefined &&
     life.open &&
     lives.get(life.group) === life &&
     inLife(tab, life, current) &&
     (attachment === undefined || (attached.get(tab) === attachment && !attachment.revoked));
-  if (!admitted) return;
   // Best effort: a page that refuses scripts still gets its attach attempt.
   await Promise.resolve()
-    .then(() =>
-      chrome.scripting.executeScript({
+    .then(() => {
+      if (!authorized()) return [];
+      return chrome.scripting.executeScript({
         target: { tabId: tab, allFrames: true },
         func: (own: string) => {
           let removed = 0;
@@ -1163,8 +1163,8 @@ async function removeForeignFrames(
           return removed;
         },
         args: [chrome.runtime.id],
-      }),
-    )
+      });
+    })
     .then((results) => {
       const removed = results.reduce((sum, frame) => sum + (Number(frame.result) || 0), 0);
       if (removed > 0) report("browser.target.foreign_frames_removed");
