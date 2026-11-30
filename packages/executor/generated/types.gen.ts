@@ -214,6 +214,7 @@ export type GroupFailure = 'unavailable' | 'request_failed' | 'ownership_conflic
  */
 export type GroupIdentity = {
     createdAtMs: number;
+    device?: string | null;
     id: string;
     project: string;
 };
@@ -304,7 +305,7 @@ export type OwnerRecording = {
     recording?: boolean | null;
 };
 
-export type OwnershipState = 'active' | 'orphaned' | 'quarantined' | 'kept';
+export type OwnershipState = 'active' | 'idle' | 'closing' | 'orphaned' | 'quarantined' | 'kept';
 
 export type RecorderSettings = {
     frameBytes: number;

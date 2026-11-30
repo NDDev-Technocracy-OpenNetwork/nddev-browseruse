@@ -663,6 +663,12 @@
             "format": "int64",
             "minimum": 0
           },
+          "device": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "id": {
             "type": "string"
           },
@@ -954,6 +960,8 @@
         "type": "string",
         "enum": [
           "active",
+          "idle",
+          "closing",
           "orphaned",
           "quarantined",
           "kept"
