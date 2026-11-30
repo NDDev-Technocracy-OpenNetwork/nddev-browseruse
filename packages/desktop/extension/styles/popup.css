@@ -62,5 +62,11 @@
   .consent-options { display: grid; gap: var(--space-1); margin-block: var(--space-2); }
   #consent p { margin-block: var(--space-1); }
   #consent h2 { font-size: var(--text-size-h4); color: var(--text-primary); }
+  /* Chrome limits action popups to 600px. Keep the consent choices reachable as copy wraps. */
+  body[data-consent="true"] #root { display: flex; flex-direction: column; max-block-size: 600px; }
+  body[data-consent="true"] #root > :not(#consent),
+  #consent > :not(.consent-copy) { flex-shrink: 0; }
   body[data-consent="true"] #root > section:not(#consent) { display: none; }
+  #consent { display: flex; flex-direction: column; min-block-size: 0; }
+  .consent-copy { min-block-size: 0; overflow: auto; }
 }
