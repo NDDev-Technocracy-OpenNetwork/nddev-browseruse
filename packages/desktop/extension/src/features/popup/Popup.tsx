@@ -188,11 +188,13 @@ export function Popup({ config }: { config: FrontendConfig }) {
       </p>
       <section id="consent" aria-labelledby="consent-title" hidden={!consent}>
         <h2 id="consent-title">{t("consentTitle")}</h2>
-        <p>{t("consentPurpose")}</p>
-        <p>{t("consentData")}</p>
-        <p id="previous-choice" className="muted">
-          {t("previousChoice", t(profile))}
-        </p>
+        <div className="consent-copy">
+          <p>{t("consentPurpose")}</p>
+          <p>{t("consentData")}</p>
+          <p id="previous-choice" className="muted">
+            {t("previousChoice", t(profile))}
+          </p>
+        </div>
         <div className="consent-options">
           {profiles.map((value) => (
             <button

@@ -3829,6 +3829,27 @@ test.skipIf(windows)("without the host the popup links to its setup", async () =
         "/docs/privacy.md",
       ),
     ).toBe(true);
+    await popup.setViewportSize({ width: 320, height: 600 });
+    await popup.locator("select[data-language]").selectOption("kk");
+    await popup.waitForFunction(() => document.documentElement.lang === "kk");
+    await popup.evaluate(async () => {
+      document.body.getBoundingClientRect();
+      await document.fonts.ready;
+    });
+    expect(await popup.locator("#setup").isVisible()).toBe(true);
+    expect(await popup.evaluate(() => document.body.scrollHeight)).toBeLessThanOrEqual(600);
+    const controls = await popup.locator("#consent [data-consent-profile], #consent-privacy").all();
+    expect(controls).toHaveLength(4);
+    for (const control of controls) {
+      const box = await control.boundingBox();
+      expect(box && box.y + box.height).toBeLessThanOrEqual(600);
+    }
+    await popup.locator(".consent-copy").focus();
+    await popup.keyboard.press("End");
+    await popup.waitForFunction(() => {
+      const copy = document.querySelector<HTMLElement>(".consent-copy");
+      return Boolean(copy && copy.scrollTop > 0);
+    });
   } finally {
     await fresh.close();
   }
