@@ -854,49 +854,101 @@ test("a replaced document refuses an outdated expectation", async () => {
   expect(fresh.body.value).toBe("2");
 });
 
-test("popups opened by an agent page join the agent session", async () => {
-  const result = await run(
-    "acceptance",
-    `const [popup] = await Promise.all([context.waitForEvent("page"), state.page.click("#open")]); await popup.waitForLoadState(); const [linked] = await Promise.all([context.waitForEvent("page"), state.page.click("#link")]); await linked.waitForLoadState(); return [popup.url(), linked.url()].join(" ")`,
-    "--timeout",
-    "20000",
+test("owner links, popup windows and tabs moved into the group never become agent targets", async () => {
+  const project = "strict-ownership";
+  await opened(project);
+  const initial = await run(
+    project,
+    `const page = await context.newPage(); await page.goto("${origin}/?strict"); return page.url()`,
   );
-  // Both new tabs are announced before the result, since the agent keeps their opener in state.
-  const notices = result.body.notices as string[];
-  expect(result.body.value).toBe(`${origin}/target ${origin}/linked`);
-  expect(notices).toHaveLength(2);
-  for (const notice of notices)
-    expect(notice.startsWith(`[WARNING] New page opened from ${origin}/`)).toBe(true);
-  const popup = tabs(result).find((tab) => tab.url === `${origin}/target`);
-  expect(popup?.document).toBeTypeOf("string");
+  expect(initial.body.value).toBe(`${origin}/?strict`);
+  const source = await observed("/?strict");
+  if (!source) throw new Error("missing agent tab");
+  const foreign = [];
+  for (const selector of ["#link", "#window"]) {
+    const [page] = await Promise.all([observer.waitForEvent("page"), source.click(selector)]);
+    await page.waitForLoadState();
+    foreign.push(page);
+  }
+  const owner = await observer.newPage();
+  foreign.push(owner);
+  await owner.goto(`${origin}/?owner-grouped`);
+  const inspector = await observer.newPage();
+  await inspector.goto(`chrome-extension://${extensionId}/popup.html`);
+  const placement = () =>
+    inspector.evaluate(
+      async ({ opener, grouped, popup }) => {
+        const { tabs } = (
+          globalThis as unknown as {
+            chrome: {
+              tabs: {
+                query(info: object): Promise<{ id?: number; groupId: number; windowId: number }[]>;
+                group(options: { tabIds: number[]; groupId: number }): Promise<number>;
+              };
+            };
+          }
+        ).chrome;
+        const [agent] = await tabs.query({ url: opener });
+        const [other] = await tabs.query({ url: grouped });
+        const [window] = await tabs.query({ url: popup });
+        if (!agent || other?.id === undefined || !window) throw new Error("missing fixture tab");
+        if (other.groupId < 0) await tabs.group({ tabIds: [other.id], groupId: agent.groupId });
+        return {
+          agentWindow: agent.windowId,
+          popupWindow: window.windowId,
+          popupGroup: window.groupId,
+        };
+      },
+      { opener: `${origin}/?strict`, grouped: owner.url(), popup: `${origin}/target?window` },
+    );
+  try {
+    const position = await placement();
+    expect(position.popupGroup).toBe(-1);
+    expect(position.popupWindow).not.toBe(position.agentWindow);
+    const visible = await run(
+      project,
+      "return JSON.stringify(context.pages().map(page => page.url()))",
+    );
+    expect(JSON.parse(String(visible.body.value))).toEqual([`${origin}/?strict`]);
+    expect((await cli("session", "close", project)).code).toBe(0);
+    expect(source.isClosed()).toBe(true);
+    for (const page of foreign) expect(page.isClosed()).toBe(false);
+  } finally {
+    await cli("session", "close", project);
+    await inspector.close();
+    for (const page of foreign) await page.close().catch(() => undefined);
+  }
 });
 
-// A sign-in button opens its own popup window, which can hold no tab group; it joins the agent's
-// group as a tab of its opener's window.
-test("a popup window an agent page opens becomes an agent tab", async () => {
-  const result = await run(
-    "acceptance",
-    `const [popup] = await Promise.all([context.waitForEvent("page"), state.page.click("#window")]); await popup.waitForLoadState(); state.signin = popup; return JSON.stringify({ url: popup.url(), opener: await popup.evaluate(() => window.opener !== null) })`,
-    "--timeout",
-    "20000",
-  );
-  expect(JSON.parse(String(result.body.value))).toEqual({
-    url: `${origin}/target?window`,
-    opener: true,
-  });
-  // The owner's browser shows it as a tab in the opener's window.
-  const windowOf = async (path: string) => {
-    const page = await observed(path);
-    if (!page) return undefined;
-    const cdp = await observer.newCDPSession(page);
-    const { windowId } = await cdp.send("Browser.getWindowForTarget");
-    await cdp.detach();
-    return windowId;
-  };
-  const popupWindow = await windowOf("/target?window");
-  expect(popupWindow).toBeTypeOf("number");
-  expect(popupWindow).toBe(await windowOf("/"));
-  expect((await run("acceptance", "await state.signin.close(); delete state.signin")).code).toBe(0);
+test("an unmarked legacy-looking group appears for owner review without being adopted", async () => {
+  const owner = await observer.newPage();
+  const inspector = await observer.newPage();
+  await owner.goto(`${origin}/?legacy-owner`);
+  await inspector.goto(`chrome-extension://${extensionId}/popup.html`);
+  try {
+    await inspector.evaluate(async (url) => {
+      const [tab] = await chrome.tabs.query({ url });
+      if (tab?.id === undefined) throw new Error("missing owner tab");
+      const group = await chrome.tabs.group({ tabIds: [tab.id] });
+      await chrome.tabGroups.update(group, { color: "cyan", title: "figma32" });
+    }, owner.url());
+    expect((await cli("session", "list")).body).toContainEqual({
+      project: "figma32",
+      tabs: 1,
+      executor: false,
+      ownership: "owner_unknown",
+      notice: "Owner unknown; for the owner to review.",
+    });
+    await opened("figma32");
+    const pages = await run("figma32", "return context.pages().length");
+    expect(pages.body.value).toBe("0");
+    expect((await cli("session", "close", "figma32")).code).toBe(0);
+    expect(owner.isClosed()).toBe(false);
+  } finally {
+    await cli("session", "close", "figma32");
+    await inspector.close();
+    await owner.close();
+  }
 });
 
 test("the agent answers JavaScript dialogs", async () => {
@@ -1069,7 +1121,7 @@ test("bot checks are reported and handed to the owner", async () => {
 
 // The agent helpers: load detection, snapshots with refs, searches and diffs, page logs, element
 // inspection, and the page errors and new tabs reported with a result.
-test("agent helpers observe a page and report its errors and new tabs", async () => {
+test("agent helpers observe a page and report its errors", async () => {
   await opened("helpers");
   try {
     await helpers();
@@ -1095,8 +1147,7 @@ async function helpers(): Promise<void> {
      const none = getLatestLogs({ page, sinceLastCall: true });
      const box = await inspect({ locator: page.locator("#box") });
      const input = await inspect({ locator: page.locator("#name") });
-     // The new tab is reported once its popup event arrives, later than 500 ms on a loaded runner.
-     await page.click("#fail"); await Promise.all([page.waitForEvent("popup"), page.click("#pop")]); await page.waitForTimeout(500);
+     await page.click("#fail"); await page.waitForTimeout(500);
      return JSON.stringify({ loaded: loaded.success, first, again, found, changed, logs, none, box, input, save, ref })`,
     "--timeout",
     "20000",
@@ -1121,7 +1172,6 @@ async function helpers(): Promise<void> {
   expect(notices.some((line) => line.startsWith("[PAGE ERROR]") && line.includes("boom"))).toBe(
     true,
   );
-  expect(notices.some((line) => line.startsWith("[WARNING] New page opened"))).toBe(true);
 }
 
 // Content helpers: cleaned HTML, the article as text, a labeled screenshot and its smaller copy,
@@ -2346,8 +2396,8 @@ async function plain(...args: string[]): Promise<{ code: number; stdout: string;
 // suggests, and its file is the browser's own, which the host keeps in the session: saveAs(),
 // path(), createReadStream() and failure() answer from it, also after the page closed. That covers
 // a file only the page's cookie opens, a redirect to another site, a blob the page revoked at once,
-// a form's POST, a link that works once, a frame of another site, and a file that opens in a new
-// tab, which is reported on the tab that opened it. The browser's own copies are gone afterwards.
+// a form's POST, a link that works once, and a frame of another site.
+// The browser's own copies are gone afterwards.
 // The owner's folder often holds a file of the same name already: the browser saves the agent's
 // download as "name (1)", and that copy is still the agent's and still removed; the owner's file
 // stays as it was.
@@ -2437,26 +2487,14 @@ test("an agent tab's download is the agent's file", async () => {
     once: "once body",
     inner: "moved body",
   });
-  served.once = 0;
-  const third = await run(
-    "acceptance",
-    `const page = context.pages().find((each) => each.url().endsWith("/files"));
-     ${get}
-     const tab = await get("#tab"), opened = await get("#open");
-     const result = JSON.stringify({
-       tab: [tab.page() === page, tab.suggestedFilename(), await read(tab)],
-       opened: [opened.page() === page, await read(opened)],
-     });
-     await page.close();
-     return result`,
-    "--timeout",
-    "20000",
-  );
-  expect(third.body).toMatchObject({ failure: null });
-  expect(JSON.parse(String(third.body.value))).toEqual({
-    tab: [true, "moved.txt", "moved body"],
-    opened: [true, "once body"],
-  });
+  expect(
+    (
+      await run(
+        "acceptance",
+        `await context.pages().find(page => page.url().endsWith("/files")).close()`,
+      )
+    ).code,
+  ).toBe(0);
   // The browser's list keeps none of these downloads and their files are gone.
   const worker = observer.serviceWorkers().find((each) => each.url().includes(extensionId));
   type Downloads = { search(query: object): Promise<{ url: string; exists: boolean }[]> };

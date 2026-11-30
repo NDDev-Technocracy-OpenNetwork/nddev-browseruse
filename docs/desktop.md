@@ -1,7 +1,7 @@
 # Desktop browsers
 
 On a computer, agents work in the owner's own Chrome, Chrome Beta, Chrome for Testing or Chromium,
-inside the tab groups that the owner grants them. Phones are described in [mobile.md](mobile.md).
+inside tab groups created for their sessions. Phones are described in [mobile.md](mobile.md).
 
 ## Layout
 
@@ -14,7 +14,7 @@ inside the tab groups that the owner grants them. Phones are described in [mobil
 
 ## How it works
 
-- **The extension** attaches `chrome.debugger` only to tabs in agent tab groups. It relays their CDP
+- **The extension** attaches `chrome.debugger` only to tabs it created for the session. It relays their CDP
   traffic to the host through native messaging, and answers the host's `claim`, `open`, `close`,
   `release`, `cdp`, `tabs` and `forget` requests.
 - **The host** serves agents on its private control socket and runs each session's code in an
@@ -23,17 +23,19 @@ inside the tab groups that the owner grants them. Phones are described in [mobil
   - the switch, which turns agent control on or off;
   - the observation profile, Full, Standard or Off ([observability.md](observability.md));
   - the prominent disclosure on first use or an upgrade that needs renewed acceptance.
-- **Owner actions.** The owner hands a tab to an agent by moving it into the agent's group, and
-  pins an element with the context menu.
+- **Owner actions.** Moving a tab into an agent group does not share it. An agent can work only
+  in a tab created by its own session. The owner can pin an element in a verified agent tab
+  with the context menu.
 
 Every agent group contains an owner service tab. It shows the group's state, uptime, site-tab
 count, inactivity countdown and aggregate execution counts/durations. Off discards and hides
 the analytics. The service tab is excluded from agent browser targets. Its controls end the
-group either by closing its pages or by keeping them as ordinary ungrouped owner tabs.
+group either by closing its verified pages or by keeping them without agent control.
 
-Explicit session close removes the service tab and the group's pages. `--keep-tabs` retains and
-ungroups the pages. An abandoned session expires after five minutes without work; a running
-execution or active recording suspends that lease. Merely looking at analytics does not renew it.
+Explicit session close removes the service tab and verified session pages, leaving other tabs
+untouched. `--keep-tabs` retains the pages in a marked group. An abandoned session expires after
+five minutes without work; a running execution or active recording suspends that lease.
+Merely looking at analytics does not renew it.
 Losing the native host also ends its groups. Closing, moving or navigating the service tab ends
 its old group while preserving a tab the owner took back.
 
@@ -41,7 +43,9 @@ Recovery uses a bounded local registry together with a unique service tab, inclu
 browser group IDs change. Conflicting or duplicated markers preserve the browser area and refuse
 replacement until ownership is unambiguous. Groups left by older builds without a marker cannot
 be identified safely after extension reload/update or a whole-browser restart clears their old
-session-storage mapping; a title alone never authorizes deletion.
+session-storage mapping; a title alone never authorizes deletion. `session list` flags unmarked
+groups matching the old blue-green group convention as possible legacy groups for owner review.
+The label can also be an ordinary owner group; no automatic action follows.
 
 Retirement ungroups its verified service tab before deleting it, so the last agent group of a
 window does not remain as a saved group. Chrome's independent saving/sync behavior also depends

@@ -1,5 +1,5 @@
 // Thin browser layer for ADR 0015: the Rust host owns sessions and policy.
-// This worker only attaches chrome.debugger to tabs in NDS-managed groups and
+// This worker only attaches chrome.debugger to tabs created for the matching session and
 // relays their CDP traffic over native messaging. Other tabs are never touched.
 
 import type {
@@ -139,7 +139,7 @@ type HostRequest =
   | { type: "open"; id: number; group: string; url: string }
   | { type: "close"; id: number; group: string; tab: number }
   | { type: "claim"; id: number; group: string; recovery?: string; device?: string }
-  | { type: "ownership"; id: number }
+  | { type: "ownership"; id: number; ownerReview?: boolean }
   | { type: "reclaim"; id: number; group: string; recovery: string }
   | {
       type: "release";
@@ -219,9 +219,6 @@ const attached = new Map<number, Attachment>();
 // group meanwhile is marked, because no attachment exists yet that a revoke could mark.
 type Attaching = { life: Life; moved: boolean; done: Promise<unknown> };
 const attaching = new Map<number, Attaching>();
-// Tabs this worker is grouping itself; their announcement belongs to that path,
-// not to the owner-sharing handler.
-const grouping = new Set<number>();
 // What each attached tab's session needs restored after Chrome detached it on its own.
 const restore = new Restore();
 // A reattach in progress per tab; commands and releases of the tab wait for it.
@@ -532,9 +529,8 @@ async function handle(message: Answered): Promise<void> {
 // The attachment through which an agent may still act on a tab.
 // Agent downloads. Chrome refuses an extension's `Page.setDownloadBehavior`, so an agent tab's
 // download is saved in the browser's own folder, and the downloads API names that file. A
-// download is the agent's when an agent tab announced its URL to CDP within `BIND_MS`, or when it
-// came from a tab an agent tab opened, which closes before any debugger reaches it; that one is
-// reported to Playwright on the opener. The finished file goes to the host, which keeps a copy in
+// download is the agent's when its verified tab announced its URL to CDP within `BIND_MS`.
+// The finished file goes to the host, which keeps a copy in
 // the session and then asks for the browser's copy to go. Every other download is the owner's
 // and is never touched.
 const BIND_MS = 10_000;
@@ -546,22 +542,13 @@ type AgentDownload = {
   urls: string[];
   // The name the site suggested; the browser may have saved the file under another one.
   name?: string;
-  guid?: string;
-  begun: boolean;
-  // Its steps run in order: the opener reports a download begun before it reports it finished.
   steps: Promise<void>;
 };
-// Agent tabs' CDP announcements, the first URLs of tabs agent tabs opened, downloads not yet
-// matched to either, and the agent's downloads.
 const announced: Candidate[] = [];
-const openedUrls: Candidate[] = [];
 // A download not yet matched remembers that it ended: a small file can be complete before its
 // agent tab's CDP event reaches this worker on a loaded machine.
 const unmatched = new Map<number, { urls: string[]; at: number; ended?: boolean }>();
 const agentDownloads = new Map<number, AgentDownload>();
-// Tabs agent tabs opened, and the CDP guids of their own download events, which are not relayed.
-const openedTabs = new Map<number, number>();
-const silenced = new Set<string>();
 
 function note(list: Candidate[], candidate: Candidate): void {
   const now = Date.now();
@@ -577,20 +564,11 @@ function claim(list: Candidate[], urls: string[]): Candidate | undefined {
   return index < 0 ? undefined : list.splice(index, 1)[0];
 }
 
-// Records an agent tab's own download event; false for one that is not relayed, because its tab
-// is one an agent tab opened and the download is reported on the opener instead.
-function announce(tab: number, method: string, fields: Record<string, unknown>): boolean {
-  const guid = String(fields.guid ?? "");
-  if (method === "Page.downloadProgress") return !silenced.has(guid);
-  const since = openedTabs.get(tab);
-  if (since !== undefined && Date.now() - since <= BIND_MS) {
-    silenced.add(guid);
-    return false;
-  }
+function announce(tab: number, fields: Record<string, unknown>): void {
   const group = attached.get(tab)?.life.group;
   const url = String(fields.url ?? "");
   const name = typeof fields.suggestedFilename === "string" ? fields.suggestedFilename : undefined;
-  if (!group || !url) return true;
+  if (!group || !url) return;
   const waiting = [...unmatched].find(([, item]) => item.urls.includes(url));
   if (waiting) {
     const [id, item] = waiting;
@@ -600,7 +578,6 @@ function announce(tab: number, method: string, fields: Record<string, unknown>):
       tab,
       urls: item.urls,
       ...(name ? { name } : {}),
-      begun: true,
       steps: Promise.resolve(),
     };
     agentDownloads.set(id, download);
@@ -609,53 +586,10 @@ function announce(tab: number, method: string, fields: Record<string, unknown>):
   } else {
     note(announced, { group, tab, url, at: Date.now(), ...(name ? { name } : {}) });
   }
-  return true;
-}
-
-function spawned(group: string, opener: number, tab: number, url: string): void {
-  const now = Date.now();
-  openedTabs.set(tab, now);
-  for (const [id, at] of openedTabs) if (now - at > BIND_MS) openedTabs.delete(id);
-  if (url) note(openedUrls, { group, tab: opener, url, at: now });
 }
 
 function urlsOf(item: chrome.downloads.DownloadItem): string[] {
   return [...new Set([item.url, item.finalUrl])].filter((url): url is string => Boolean(url));
-}
-
-// The opener reports a download its new tab started, as Chrome would for its own frame: the main
-// frame of a tab has the tab's target id.
-async function begin(
-  id: number,
-  download: AgentDownload,
-  item: chrome.downloads.DownloadItem,
-): Promise<void> {
-  if (download.begun || !download.guid) return;
-  download.begun = true;
-  const targets = await chrome.debugger.getTargets().catch(() => []);
-  const frameId = targets.find(
-    (target) => target.tabId === download.tab && target.type === "page",
-  )?.id;
-  if (!frameId || !usable(download.tab)) {
-    agentDownloads.delete(id);
-    return;
-  }
-  const name =
-    item.filename.split(/[\\/]/).pop() ||
-    new URL(item.finalUrl || item.url).pathname.split("/").pop() ||
-    "download";
-  download.name = name;
-  send({
-    type: "event",
-    tab: download.tab,
-    method: "Page.downloadWillBegin",
-    params: {
-      frameId,
-      guid: download.guid,
-      url: item.finalUrl || item.url,
-      suggestedFilename: name,
-    },
-  });
 }
 
 async function finish(id: number, download: AgentDownload): Promise<void> {
@@ -663,19 +597,6 @@ async function finish(id: number, download: AgentDownload): Promise<void> {
   const [item] = await chrome.downloads.search({ id }).catch(() => []);
   if (!item) return;
   const complete = item.state === "complete";
-  if (download.guid && download.begun) {
-    send({
-      type: "event",
-      tab: download.tab,
-      method: "Page.downloadProgress",
-      params: {
-        guid: download.guid,
-        totalBytes: item.fileSize,
-        receivedBytes: item.bytesReceived,
-        state: complete ? "completed" : "canceled",
-      },
-    });
-  }
   send({
     type: "download",
     group: download.group,
@@ -705,23 +626,8 @@ chrome.downloads?.onCreated.addListener((item) => {
       tab: direct.tab,
       urls,
       ...(direct.name ? { name: direct.name } : {}),
-      begun: true,
       steps: Promise.resolve(),
     });
-    return;
-  }
-  const from = claim(openedUrls, urls);
-  if (from && usable(from.tab)) {
-    const download: AgentDownload = {
-      group: from.group,
-      tab: from.tab,
-      urls,
-      guid: crypto.randomUUID(),
-      begun: false,
-      steps: Promise.resolve(),
-    };
-    agentDownloads.set(item.id, download);
-    if (item.filename) step(download, () => begin(item.id, download, item));
     return;
   }
   if (unmatched.size < CANDIDATES) unmatched.set(item.id, { urls, at: now });
@@ -740,18 +646,16 @@ chrome.downloads?.onChanged.addListener((delta) => {
     if (waiting && ended) waiting.ended = true;
     return;
   }
-  if (delta.filename?.current || ended) {
-    step(download, async () => {
-      const [item] = await chrome.downloads.search({ id: delta.id }).catch(() => []);
-      if (item) await begin(delta.id, download, item);
-    });
-  }
   if (ended) step(download, () => finish(delta.id, download));
 });
 
 function usable(tab: number): Attachment | undefined {
   const attachment = attached.get(tab);
-  return attachment && !attachment.revoked && !attachment.pending && attachment.life.open
+  return attachment &&
+    !attachment.revoked &&
+    !attachment.pending &&
+    attachment.life.open &&
+    managedGroups.owns(attachment.life.owner, tab)
     ? attachment
     : undefined;
 }
@@ -789,7 +693,7 @@ async function dispatch(message: Answered): Promise<unknown> {
   }
   switch (message.type) {
     case "ownership":
-      return managedGroups.inventory();
+      return managedGroups.inventory(message.ownerReview);
     case "reclaim":
       await managedGroups.reclaim(message.group, message.recovery).catch(() => {
         throw new Refusal("target_closed");
@@ -806,6 +710,26 @@ async function dispatch(message: Answered): Promise<unknown> {
       const still = (): void => {
         if (usable(message.tab) !== held) throw new Refusal("target_closed");
       };
+      const parameters = message.params as { targetId?: string } | undefined;
+      if (
+        (message.method.startsWith("Target.") &&
+          !["Target.getTargetInfo", "Target.setAutoAttach"].includes(message.method)) ||
+        ((message.method === "Target.getTargetInfo" ||
+          message.method === "Browser.getWindowForTarget") &&
+          parameters?.targetId !== undefined) ||
+        (message.method.startsWith("Browser.") && message.method !== "Browser.getWindowForTarget")
+      )
+        throw new Refusal("invalid_request");
+      const params =
+        message.method === "Target.setAutoAttach"
+          ? {
+              ...message.params,
+              filter: [{ type: "iframe" }, { type: "worker" }, { exclude: true }],
+            }
+          : message.params;
+      const current = await chrome.tabs.get(message.tab).catch(() => undefined);
+      if (!current || !inLife(message.tab, held.life, current)) throw new Refusal("target_closed");
+      still();
       if (message.method === "NDS.notifyOwner") return notifyOwner(message.tab, message.params);
       if (message.method === "NDS.clearOwner") return clearOwner(message.tab);
       await reattaching.get(message.tab);
@@ -838,7 +762,11 @@ async function dispatch(message: Answered): Promise<unknown> {
         await command(target, "Runtime.disable").catch(() => undefined);
         still();
       }
-      if (message.session) return (await command(target, message.method, message.params)) ?? {};
+      if (message.session) {
+        const result = (await command(target, message.method, params)) ?? {};
+        still();
+        return result;
+      }
       if (message.method === "Page.captureScreenshot") {
         const frame = await chrome.webNavigation
           .getFrame({ tabId: message.tab, frameId: 0 })
@@ -865,11 +793,11 @@ async function dispatch(message: Answered): Promise<unknown> {
       }
       // Setup that would outgrow what a reattach can restore is refused before Chrome sees it; the
       // room is held from here until the answer, so concurrent setup shares the bounds.
-      const release = restore.reserve(message.tab, message.method, message.params);
+      const release = restore.reserve(message.tab, message.method, params);
       if (!release) throw new Refusal("capacity");
       try {
-        const params = restore.chromeParams(message.tab, message.method, message.params);
-        const result = (await command(target, message.method, params)) ?? {};
+        const chromeParams = restore.chromeParams(message.tab, message.method, params);
+        const result = (await command(target, message.method, chromeParams)) ?? {};
         still();
         if (message.method === "Input.dispatchMouseEvent") point(message.tab, message.params);
         if (message.method === "Page.stopScreencast" && !message.session) {
@@ -878,7 +806,7 @@ async function dispatch(message: Answered): Promise<unknown> {
           state.agent = false;
           state.on = false;
         }
-        return restore.record(message.tab, message.method, message.params, result);
+        return restore.record(message.tab, message.method, params, result);
       } finally {
         release();
       }
@@ -940,7 +868,7 @@ async function dispatch(message: Answered): Promise<unknown> {
         throw new Refusal("target_closed");
       }
       if (owner) life.owner = owner;
-      const tabs = await owned(message.group);
+      const tabs = await owned(life);
       const result = [];
       for (const tab of tabs) {
         if (tab.id === undefined) continue;
@@ -991,13 +919,15 @@ async function dispatch(message: Answered): Promise<unknown> {
     case "tabs": {
       const result = [];
       for (const id of message.tabs) {
-        if (!usable(id)) continue;
+        const held = usable(id);
+        if (!held) continue;
         const tab = await chrome.tabs.get(id).catch(() => undefined);
-        if (!tab) continue;
+        if (!tab || !inLife(id, held.life, tab) || usable(id) !== held) continue;
         // The current main-frame loader identifies the document agents see now.
         const tree = (await chrome.debugger
           .sendCommand({ tabId: id }, "Page.getFrameTree")
           .catch(() => undefined)) as { frameTree?: { frame?: { loaderId?: string } } } | undefined;
+        if (usable(id) !== held) continue;
         const document = tree?.frameTree?.frame?.loaderId;
         result.push({ tab: id, url: tab.url ?? "", title: tab.title ?? "", document });
       }
@@ -1008,64 +938,27 @@ async function dispatch(message: Answered): Promise<unknown> {
   }
 }
 
-async function owned(group: string): Promise<chrome.tabs.Tab[]> {
-  const id = groups.get(group);
+function inLife(id: number, life: Life, tab: chrome.tabs.Tab): boolean {
+  return (
+    managedGroups.owns(life.owner, id) &&
+    groups.get(life.group) === tab.groupId &&
+    !managedGroups.isAnchor(id) &&
+    !managedGroups.isOwnerPage(tab.pendingUrl ?? tab.url)
+  );
+}
+
+async function owned(life: Life): Promise<chrome.tabs.Tab[]> {
+  const id = groups.get(life.group);
   if (id === undefined) return [];
   const exists = await chrome.tabGroups.get(id).catch(() => undefined);
   if (!exists) {
-    groups.delete(group);
+    if (groups.get(life.group) === id) groups.delete(life.group);
     await saveGroups();
     return [];
   }
   return (await chrome.tabs.query({ groupId: id })).filter(
-    (tab) =>
-      tab.id !== undefined &&
-      !managedGroups.isAnchor(tab.id) &&
-      !managedGroups.isOwnerPage(tab.pendingUrl ?? tab.url),
+    (tab) => tab.id !== undefined && inLife(tab.id, life, tab),
   );
-}
-
-// The group each agent area is forming now. Tabs that open at once for an area without a group
-// wait for the one that forms it and join that group, rather than forming one each.
-const forming = new Map<string, Promise<unknown>>();
-
-async function join(tab: number, group: string): Promise<void> {
-  for (;;) {
-    const current = groups.get(group);
-    const valid =
-      current !== undefined && (await chrome.tabGroups.get(current).catch(() => undefined));
-    if (valid) {
-      await chrome.tabs.group({ tabIds: [tab], groupId: current });
-      return;
-    }
-    const pending = forming.get(group);
-    if (pending) {
-      await pending.catch(() => undefined);
-      continue;
-    }
-    const formed = (async () => {
-      const created = await chrome.tabs.group({ tabIds: [tab] });
-      await chrome.tabGroups.update(created, { title: group, color: "cyan", collapsed: false });
-      groups.set(group, created);
-      await saveGroups();
-    })();
-    forming.set(group, formed);
-    try {
-      await formed;
-      return;
-    } finally {
-      if (forming.get(group) === formed) forming.delete(group);
-    }
-  }
-}
-
-async function own<T>(tab: number, work: () => Promise<T>): Promise<T> {
-  grouping.add(tab);
-  try {
-    return await work();
-  } finally {
-    grouping.delete(tab);
-  }
 }
 
 // An agent tab the host asked for. A tab created for a life that ended meanwhile is closed again
@@ -1076,41 +969,45 @@ async function opened(life: Life, url: string): Promise<unknown> {
   if (!owner) throw new Refusal("target_closed");
   // A tab of an agent area that exists opens in that area's window, so it never shows up in the
   // window the owner works in on its way there.
-  const area = groups.get(life.group);
-  const windowId =
-    area === undefined
-      ? undefined
-      : (await chrome.tabGroups.get(area).catch(() => undefined))?.windowId;
-  const tab = await chrome.tabs.create(
-    windowId === undefined ? { url, active: false } : { url, active: false, windowId },
-  );
-  if (tab.id === undefined) throw new Refusal("target_closed");
-  const id = tab.id;
+  const area = await managedGroups.area(owner);
+  if (!life.open || !area) throw new Refusal("target_closed");
+  let unreserve: () => void;
   try {
-    return await own(id, async () => {
-      if (!life.open) throw new Refusal("target_closed");
-      await managedGroups.remember(owner, id).catch(() => {
-        throw new Refusal("capacity");
-      });
-      await join(id, life.group);
-      return { tab: id, target: await attach(id, life) };
+    unreserve = managedGroups.reserveTab(owner);
+  } catch {
+    throw new Refusal("capacity");
+  }
+  try {
+    const tab = await chrome.tabs.create({ url, active: false, windowId: area.windowId });
+    if (tab.id === undefined) throw new Refusal("target_closed");
+    const id = tab.id;
+    if (!life.open) throw new Refusal("target_closed");
+    unreserve();
+    await managedGroups.remember(owner, id).catch(() => {
+      throw new Refusal("capacity");
     });
-  } catch (error) {
-    if (((!life.open && life.close) || !managedGroups.owns(owner, id)) && !attached.has(id)) {
-      const current = await chrome.tabs.get(id).catch(() => undefined);
-      if (
-        current &&
-        (current.groupId < 0 || groupKey(current.groupId) === life.group) &&
-        !managedGroups.isOwnerPage(current.pendingUrl ?? current.url)
-      )
-        await chrome.tabs.remove(id).catch(() => {});
-    }
-    throw error;
+    const currentArea = await managedGroups.area(owner);
+    const current = await chrome.tabs.get(id).catch(() => undefined);
+    if (
+      !life.open ||
+      currentArea?.id !== area.id ||
+      !current ||
+      current.windowId !== area.windowId ||
+      current.groupId >= 0 ||
+      !managedGroups.owns(owner, id) ||
+      managedGroups.isOwnerPage(current.pendingUrl ?? current.url)
+    )
+      throw new Refusal("target_closed");
+    await chrome.tabs.group({ tabIds: [id], groupId: area.id });
+    return { tab: id, target: await attach(id, life) };
+  } finally {
+    unreserve();
   }
 }
 
 function attach(tab: number, life: Life): Promise<unknown> {
-  if (!life.open) return Promise.reject(new Refusal("target_closed"));
+  if (!life.open || !managedGroups.owns(life.owner, tab))
+    return Promise.reject(new Refusal("target_closed"));
   const current = attaching.get(tab);
   if (current) return current.life === life ? current.done : Promise.reject(new Refusal("busy"));
   const attempt: Attaching = { life, moved: false, done: Promise.resolve() };
@@ -1130,9 +1027,7 @@ function attach(tab: number, life: Life): Promise<unknown> {
           lives.get(life.group) !== life ||
           attempt.moved ||
           !before ||
-          managedGroups.isAnchor(tab) ||
-          managedGroups.isOwnerPage(before.pendingUrl ?? before.url) ||
-          groupKey(before.groupId) !== life.group
+          !inLife(tab, life, before)
         )
           throw new Refusal("target_closed");
         await chrome.debugger.attach({ tabId: tab }, PROTOCOL);
@@ -1143,7 +1038,7 @@ function attach(tab: number, life: Life): Promise<unknown> {
         attached.set(tab, attachment);
         const now = await chrome.tabs.get(tab).catch(() => undefined);
         if (attachment.ended) throw new Refusal("target_closed");
-        if (attempt.moved || !now || groupKey(now.groupId) !== life.group) {
+        if (attempt.moved || !now || !inLife(tab, life, now)) {
           // The owner moved the tab during the attach: it was never usable, and the session ends.
           attachment.revoked = true;
           void relinquish(tab, attachment, false).catch(() => undefined);
@@ -1161,14 +1056,7 @@ function attach(tab: number, life: Life): Promise<unknown> {
       };
       // A claim or an adoption reports only the attachment it holds now: the same record, of the
       // group's current open life, neither moved out nor still unconfirmed.
-      if (
-        attached.get(tab) !== attachment ||
-        attachment.life !== life ||
-        !life.open ||
-        lives.get(life.group) !== life ||
-        attachment.revoked ||
-        attachment.pending
-      )
+      if (usable(tab) !== attachment || lives.get(life.group) !== life)
         throw new Refusal("target_closed");
       attachment.target = info.targetInfo.targetId;
       return info.targetInfo;
@@ -1244,7 +1132,7 @@ async function removeForeignFrames(
     current !== undefined &&
     life.open &&
     lives.get(life.group) === life &&
-    groupKey(current.groupId) === life.group &&
+    inLife(tab, life, current) &&
     (attachment === undefined || (attached.get(tab) === attachment && !attachment.revoked));
   if (!admitted) return;
   // Best effort: a page that refuses scripts still gets its attach attempt.
@@ -1319,98 +1207,6 @@ async function detachAll(closeTabs = false): Promise<void> {
 function groupKey(groupId: number | undefined): string | undefined {
   for (const [key, id] of groups) if (id === groupId) return key;
   return undefined;
-}
-
-// Tabs being announced; several Chrome events can report the same new tab.
-const adopting = new Set<number>();
-const ADOPT_ATTEMPTS = 5;
-const ADOPT_RETRY_MS = 200;
-
-function exists(tab: number): Promise<boolean> {
-  return chrome.tabs.get(tab).then(
-    () => true,
-    () => false,
-  );
-}
-
-// A new tab can refuse grouping or a debugger session while Chrome still sets it up, and the
-// event that reports it second is dropped while the first adoption runs. So both steps are
-// retried while the tab exists, and a final failure reaches the host instead of a silent miss.
-async function retried<T>(
-  tab: number,
-  life: Life,
-  work: () => Promise<T>,
-): Promise<{ value: T } | undefined> {
-  for (let attempt = 1; ; attempt++) {
-    try {
-      return { value: await work() };
-    } catch {
-      if (attempt === ADOPT_ATTEMPTS || !life.open || !port || !(await exists(tab)))
-        return undefined;
-      await new Promise((done) => setTimeout(done, ADOPT_RETRY_MS * attempt));
-    }
-  }
-}
-
-async function adopted(tab: number, life: Life, failure: "group" | "attach"): Promise<void> {
-  if (life.open && port && (await exists(tab))) send({ type: "adoption", tab, failure });
-}
-
-// webNavigation can report a new tab before the tabs API knows it.
-async function settled(tab: number): Promise<chrome.tabs.Tab | undefined> {
-  for (let attempt = 1; attempt <= ADOPT_ATTEMPTS; attempt++) {
-    const found = await chrome.tabs.get(tab).catch(() => undefined);
-    if (found) return found;
-    await new Promise((done) => setTimeout(done, ADOPT_RETRY_MS * attempt));
-  }
-  return undefined;
-}
-
-// Chrome reports a new tab through several events in varying order, and grouping it suppresses
-// the group change event. A sweep of the agent group shortly after adopts any tab that ended up
-// in it without an announcement.
-const SWEEPS_MS = [300, 1500];
-
-// A sweep belongs to the life that scheduled it and does nothing once that life has ended.
-function sweep(life: Life): void {
-  for (const delay of SWEEPS_MS) {
-    setTimeout(() => {
-      if (!life.open) return;
-      void owned(life.group).then((tabs) => {
-        for (const tab of tabs) {
-          if (tab.id !== undefined && !attached.has(tab.id)) void adopt(tab.id, life);
-        }
-      });
-    }, delay);
-  }
-}
-
-async function adopt(tab: number, life: Life): Promise<void> {
-  if (!life.open || !port || attached.has(tab) || adopting.has(tab)) return;
-  const info = await chrome.tabs.get(tab).catch(() => undefined);
-  if (
-    !info ||
-    managedGroups.isAnchor(tab) ||
-    managedGroups.isOwnerPage(info.pendingUrl ?? info.url)
-  )
-    return;
-  adopting.add(tab);
-  try {
-    const target = await retried(tab, life, () => attach(tab, life));
-    if (!life.open) return;
-    if (target && usable(tab)?.life === life)
-      send({ type: "attached", tab, group: life.group, target: target.value });
-    else await adopted(tab, life, "attach");
-  } finally {
-    adopting.delete(tab);
-  }
-}
-
-// The open life of the agent group a Chrome group id belongs to.
-function liveIn(groupId: number | undefined): Life | undefined {
-  const group = groupKey(groupId);
-  const life = group === undefined ? undefined : lives.get(group);
-  return life?.open ? life : undefined;
 }
 
 // Moves the ghost cursor to an agent mouse event's point; it never delays or fails the event.
@@ -1611,8 +1407,11 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   if (source.sessionId && ignored.has(source.sessionId)) return;
   const fields = (params ?? {}) as Record<string, unknown>;
   if (method === "Target.attachedToTarget") {
-    const info = fields.targetInfo as { url?: string } | undefined;
-    if (restricted(info?.url, [chrome.runtime.id])) {
+    const info = fields.targetInfo as { url?: string; type?: string } | undefined;
+    if (
+      (info?.type !== "iframe" && info?.type !== "worker") ||
+      restricted(info.url, [chrome.runtime.id])
+    ) {
       // Another extension's frame or a browser page: one command to it ends the whole tab
       // session. It is detached on the session that reported it, which also lets it run on.
       const child = String(fields.sessionId);
@@ -1632,9 +1431,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
       .catch(() => undefined);
     return;
   }
-  if (method === "Page.downloadWillBegin" || method === "Page.downloadProgress") {
-    if (!announce(tab, method, fields)) return;
-  }
+  if (method === "Page.downloadWillBegin" && !source.sessionId) announce(tab, fields);
   restore.track(tab, !source.sessionId, method, fields);
   forward({ type: "event", tab, session: source.sessionId, method, params });
 });
@@ -1749,72 +1546,29 @@ async function reattach(tab: number, attachment: Attachment): Promise<Reattached
   }
 }
 
-// A tab created inside an agent group (for example with the group's "+")
-// belongs to that agent area.
-chrome.tabs.onCreated.addListener((tab) => {
-  const life = liveIn(tab.groupId);
-  if (tab.id !== undefined && life) void adopt(tab.id, life);
-});
-
-// Popups and target=_blank links opened by an agent tab stay in its area.
-// webNavigation names the real source tab, unlike `openerTabId`, and works
-// whether or not Chrome grouped the new tab itself.
-chrome.webNavigation.onCreatedNavigationTarget.addListener((details) => {
-  const life = usable(details.sourceTabId)?.life;
-  if (!life?.owner || !managedGroups.owns(life.owner, details.sourceTabId)) return;
-  const owner = life.owner;
-  const id = details.tabId;
-  spawned(life.group, details.sourceTabId, id, details.url);
-  sweep(life);
-  void admitted(
-    life,
-    own(id, async () => {
-      const tab = await settled(id);
-      if (!life.open) return;
-      if (!tab) {
-        if (port) send({ type: "adoption", tab: id, failure: "tab" });
-        return;
-      }
-      try {
-        await managedGroups.remember(owner, id);
-      } catch {
-        const current = await chrome.tabs.get(id).catch(() => undefined);
-        if (
-          current &&
-          (current.groupId < 0 || groupKey(current.groupId) === life.group) &&
-          !managedGroups.isOwnerPage(current.pendingUrl ?? current.url)
-        )
-          await chrome.tabs.remove(id).catch(() => undefined);
-        return;
-      }
-      if (
-        groupKey(tab.groupId) !== life.group &&
-        !(await retried(id, life, () => join(id, life.group)))
-      ) {
-        await adopted(id, life, "group");
-      }
-      await adopt(id, life);
-    }),
-  );
-});
-
-// Moving a tab into an agent group shares it; moving it out revokes control.
-chrome.tabs.onUpdated.addListener((tabId, change) => {
-  if (change.url !== undefined) managedGroups?.navigated(tabId, change.url);
-  if (change.groupId === undefined) return;
-  managedGroups?.moved(tabId, change.groupId);
+// Group membership and opener events never grant authority. Moving out revokes it.
+chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
+  const url = tab?.pendingUrl ?? change.url;
+  if (url !== undefined) managedGroups?.navigated(tabId, url);
+  if (change.groupId !== undefined) managedGroups?.moved(tabId, change.groupId);
+  const protectedPage = url !== undefined && managedGroups?.isOwnerPage(url);
   const pending = attaching.get(tabId);
-  if (pending && pending.life.group !== groupKey(change.groupId)) pending.moved = true;
-  if (grouping.has(tabId)) return;
+  if (
+    pending &&
+    (protectedPage ||
+      (change.groupId !== undefined && pending.life.group !== groupKey(change.groupId)))
+  )
+    pending.moved = true;
   const attachment = attached.get(tabId);
-  if (attachment && attachment.life.group !== groupKey(change.groupId)) {
+  if (
+    attachment &&
+    (protectedPage ||
+      (change.groupId !== undefined && attachment.life.group !== groupKey(change.groupId)))
+  ) {
     // Out of its agent group, whether the owner took it back or Chrome is closing it: from now on
     // no agent command or release closes the tab.
     attachment.revoked = true;
     void revoke(tabId, attachment);
-  } else if (!attachment) {
-    const life = liveIn(change.groupId);
-    if (life) void adopt(tabId, life);
   }
 });
 
@@ -1825,7 +1579,7 @@ chrome.tabs.onUpdated.addListener((tabId, change) => {
 async function revoke(tabId: number, attachment: Attachment): Promise<void> {
   const tab = await chrome.tabs.get(tabId).catch(() => undefined);
   const window = tab && (await chrome.windows.get(tab.windowId).catch(() => undefined));
-  if (!tab || !window || groupKey(tab.groupId) !== undefined) return;
+  if (!tab || !window) return;
   if (attached.get(tabId) !== attachment || attachment.ended || attachment.ending) return;
   send({ type: "detached", tab: tabId, reason: "revoked" });
   await relinquish(tabId, attachment, false).catch(() => undefined);

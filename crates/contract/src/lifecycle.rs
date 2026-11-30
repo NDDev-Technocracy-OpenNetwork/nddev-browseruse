@@ -136,6 +136,15 @@ pub struct OwnedGroup {
 pub struct GroupInventory {
     pub warning: bool,
     pub groups: Vec<OwnedGroup>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub owner_review: Vec<UnverifiedGroup>,
+}
+
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UnverifiedGroup {
+    pub project: String,
+    pub tabs: usize,
 }
 
 /// Bounded aggregate counters. No operation arguments or page-content fields are retained here.

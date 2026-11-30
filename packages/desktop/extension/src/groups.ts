@@ -1,10 +1,13 @@
 import type { GroupIdentity, GroupInventory, LifecycleSettings } from "./generated/types.gen.js";
 
 const STORAGE = "ownedGroups";
-const MEMBERS = "ownedGroupMembers";
+// The v0.2.12 membership mixed creation proof with inferred popup ownership.
+const MEMBERS = "createdGroupMembers";
 const PAGE = "group.html";
 const validDevice = (value: unknown): value is string =>
   typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(value);
+const validProject = (value: unknown): value is string =>
+  typeof value === "string" && /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,47}$/.test(value);
 type Binding = {
   identity: GroupIdentity;
   group: number;
@@ -33,6 +36,7 @@ export class Groups {
   private readonly recovery = new Map<string, string>();
   private readonly orphaned = new Map<string, number>();
   private readonly recordedTabs = new Map<string, number>();
+  private readonly pendingTabs = new Map<string, number>();
   private readonly creating = new Map<string, Promise<void>>();
   private saving: Promise<void> = Promise.resolve();
 
@@ -119,8 +123,7 @@ export class Groups {
           !/^[a-f0-9]{32}$/.test(value.id) ||
           this.identities.has(value.id) ||
           !("project" in value) ||
-          typeof value.project !== "string" ||
-          !/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,47}$/.test(value.project) ||
+          !validProject(value.project) ||
           !("createdAtMs" in value) ||
           !Number.isSafeInteger(value.createdAtMs) ||
           Number(value.createdAtMs) < 0
@@ -232,13 +235,26 @@ export class Groups {
     return id !== undefined && this.members.get(id)?.has(tab) === true;
   }
 
+  async area(id: string): Promise<{ id: number; windowId: number } | undefined> {
+    const binding = this.bindings.get(id);
+    if (!binding?.live) return;
+    const anchor = await this.browser.tabs.get(binding.anchor).catch(() => undefined);
+    if (
+      binding.live &&
+      anchor?.groupId === binding.group &&
+      this.marker(anchor.pendingUrl ?? anchor.url) === id
+    )
+      return { id: binding.group, windowId: anchor.windowId };
+    return undefined;
+  }
+
   async remember(id: string, tab: number): Promise<void> {
     const members = this.members.get(id);
     if (members?.has(tab)) return;
     const project = this.identities.get(id)?.project;
     if (
       !members ||
-      members.size >= this.limits.sessionTabLimit ||
+      members.size + (this.pendingTabs.get(id) ?? 0) >= this.limits.sessionTabLimit ||
       this.count(project) >= this.limits.projectTabLimit ||
       this.count() >= this.limits.totalTabLimit
     )
@@ -257,11 +273,35 @@ export class Groups {
     }
   }
 
+  reserveTab(id: string): () => void {
+    const members = this.members.get(id);
+    const project = this.identities.get(id)?.project;
+    const pending = this.pendingTabs.get(id) ?? 0;
+    if (
+      !members ||
+      members.size + pending >= this.limits.sessionTabLimit ||
+      this.count(project) >= this.limits.projectTabLimit ||
+      this.count() >= this.limits.totalTabLimit
+    )
+      throw new Error("group_capacity");
+    this.pendingTabs.set(id, pending + 1);
+    let reserved = true;
+    return () => {
+      if (!reserved) return;
+      reserved = false;
+      const remaining = this.pendingTabs.get(id) ?? 0;
+      if (remaining <= 1) this.pendingTabs.delete(id);
+      else this.pendingTabs.set(id, remaining - 1);
+    };
+  }
+
   private count(project?: string): number {
     let tabs = 0;
     for (const [id, identity] of this.identities) {
       if (project === undefined || identity.project === project)
-        tabs += this.members.get(id)?.size ?? this.recordedTabs.get(id) ?? 0;
+        tabs +=
+          (this.members.get(id)?.size ?? this.recordedTabs.get(id) ?? 0) +
+          (this.pendingTabs.get(id) ?? 0);
     }
     return tabs;
   }
@@ -270,10 +310,30 @@ export class Groups {
     return this.count() >= this.limits.warningTabs;
   }
 
-  async inventory(): Promise<GroupInventory> {
-    const tabs = await this.browser.tabs.query({});
+  async inventory(ownerReview = false): Promise<GroupInventory> {
+    const [tabs, areas] = await Promise.all([
+      this.browser.tabs.query({}),
+      ownerReview ? this.browser.tabGroups.query({}) : [],
+    ]);
+    const marked = new Set(
+      tabs
+        .filter((tab) => {
+          const id = this.marker(tab.pendingUrl ?? tab.url);
+          return id !== undefined && this.identities.has(id);
+        })
+        .map((tab) => tab.groupId),
+    );
+    const legacy = new Map([...this.groups].map(([project, area]) => [area, project]));
+    const unknown = areas
+      .flatMap((area) => {
+        const project = legacy.get(area.id) ?? (area.color === "cyan" ? area.title : undefined);
+        if (marked.has(area.id) || !validProject(project)) return [];
+        return [{ project, tabs: tabs.filter((tab) => tab.groupId === area.id).length }];
+      })
+      .slice(0, this.limits.groupsLimit);
     return {
       warning: this.pressured(),
+      ...(unknown.length > 0 ? { owner_review: unknown } : {}),
       groups: [...this.identities].map(([id, identity]) => {
         const binding = this.bindings.get(id);
         const anchors = tabs.filter((tab) => this.marker(tab.pendingUrl ?? tab.url) === id);
@@ -348,7 +408,6 @@ export class Groups {
     const current = this.creating.get(project);
     if (current) {
       await current;
-      if (this.live(project)) return;
       return this.ensure(project, recovery, device);
     }
     const work = this.create(project, recovery, device);
@@ -362,7 +421,11 @@ export class Groups {
 
   private async create(project: string, recovery?: string, device?: string): Promise<void> {
     const chrome = this.browser;
-    if (this.live(project)) return;
+    const live = this.live(project);
+    if (live) {
+      if (this.recovery.get(live.id) !== recovery) throw new Error("group_ownership_conflict");
+      return;
+    }
     if (
       [...this.identities.values()].some(
         (identity) => identity.project === project && this.conflicts.has(identity.id),
@@ -388,28 +451,19 @@ export class Groups {
     await this.persist();
     this.members.set(identity.id, new Set());
     await this.persistMembers();
-    const previousId = this.groups.get(project);
-    const previous =
-      previousId === undefined
-        ? undefined
-        : await chrome.tabGroups.get(previousId).catch(() => undefined);
     const tab = await chrome.tabs.create({
       url: `${chrome.runtime.getURL(PAGE)}#${identity.id}`,
       active: false,
-      ...(previous ? { windowId: previous.windowId } : {}),
     });
     if (tab.id === undefined) throw new Error("group_unavailable");
     // Chrome can still report about:blank until the requested control page commits. Its tab ID
     // is already reserved for the owner, including group events emitted before group() returns.
     this.anchors.set(identity.id, tab.id);
-    const group = previous
-      ? await chrome.tabs.group({ tabIds: [tab.id], groupId: previous.id })
-      : await chrome.tabs.group({ tabIds: [tab.id] });
+    const group = await chrome.tabs.group({ tabIds: [tab.id] });
     const binding = { identity, group, anchor: tab.id, live: true };
     this.bindings.set(identity.id, binding);
     this.groups.set(project, group);
-    if (!previous)
-      await chrome.tabGroups.update(group, { title: project, color: "cyan", collapsed: false });
+    await chrome.tabGroups.update(group, { title: project, color: "cyan", collapsed: false });
     this.event(identity, "group_created");
   }
 
@@ -538,6 +592,7 @@ export class Groups {
   }
 
   navigated(tab: number, url: string): void {
+    if (this.isOwnerPage(url)) this.forget(tab);
     const binding = [...this.bindings.values()].find((entry) => entry.anchor === tab);
     if (
       !binding ||

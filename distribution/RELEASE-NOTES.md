@@ -16,4 +16,8 @@ groups. Drained close and orphan cleanup close only verified browseruse tabs. A 
 whose individual tabs cannot be verified stays visible as quarantined. Kept groups are marked
 and excluded from orphan cleanup. The CLI and extension badge warn at the configured threshold.
 
+On Chrome, only tabs created directly for a session are agent targets. Browser-generated
+popups, new windows, and owner tabs moved into a group remain outside its control. Legacy and
+unprovable groups are listed for owner review; older inferred membership is not trusted.
+
 [Installation](https://github.com/NDDev-Technocracy-OpenNetwork/nddev-browseruse/blob/{{source}}/docs/desktop.md) · [Privacy](https://github.com/NDDev-Technocracy-OpenNetwork/nddev-browseruse/blob/{{source}}/docs/privacy.md) · [Channel follow-up](https://github.com/NDDev-Technocracy-OpenNetwork/nddev-browseruse/issues/18)
