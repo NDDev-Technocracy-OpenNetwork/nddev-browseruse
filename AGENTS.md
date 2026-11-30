@@ -29,11 +29,10 @@ Keep original MIT attribution in NOTICE and source annotations. Do not import
 AGPL dependencies into the standalone release graph. Product configuration has
 one typed home; browser-facing types and values derive from that authority.
 
-On USA write code and run checks requiring no build (`just check`). Builds,
-tests and isolated browser acceptance run on the Ubuntu PC x64 or public CI
-runners. Standard commands are setup, check, fix, test, verify and build;
-check reads only and uses no network. Reusable automation belongs in Rust,
-not logic in the justfile. Use the public shared NDDev CI library.
+Run `just check` on a prepared checkout. It reads only and runs offline. Use a supported
+execution target for builds, tests and isolated browser acceptance. Standard commands are
+setup, check, fix, test, verify and build. Keep reusable automation in Rust and call it from
+the justfile. Use the public NDDev CI library.
 
 Task branches go through PRs to dev. Promote the same verified commit from dev
 to main without rewriting history. Keep task state on GitHub. Loading an
