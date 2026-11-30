@@ -93,6 +93,7 @@ class Browser {
   readonly claimGroups: number[] = [];
   private readonly plannedGroups = new Map<number, number>();
   readonly explicitTabs: Tab[] = [];
+  readonly attachStarted = new Set<number>();
   nextGroup = 99;
   readonly created: { url: string; windowId: number | undefined }[] = [];
   readonly events = {
@@ -278,6 +279,7 @@ class Browser {
       },
       debugger: {
         attach: async ({ tabId }: Session) => {
+          this.attachStarted.add(tabId);
           await this.held.get(tabId)?.promise;
           if (this.sessions.has(tabId)) throw new Error("Another debugger is already attached.");
           this.actions.push(`attach ${tabId}`);
@@ -837,7 +839,7 @@ test("an attach the owner interrupts by moving the tab is never published and en
   const { browser, send } = await worker({ p: P }, [[1, P]]);
   browser.held.set(1, deferred());
   const claim = send({ type: "claim", group: "p" });
-  await Bun.sleep(5);
+  await until(() => browser.attachStarted.has(1));
   browser.move(1, -1);
   browser.held.get(1)?.resolve();
   expect(await claim()).toMatchObject({ result: { tabs: [] } });
@@ -853,7 +855,7 @@ test("a pending attach of one life is never reused by another", async () => {
   const { browser, send } = await worker({ p: P, q: Q }, [[1, P]]);
   browser.held.set(1, deferred());
   const claimP = send({ type: "claim", group: "p" });
-  await Bun.sleep(5);
+  await until(() => browser.attachStarted.has(1));
   browser.move(1, Q);
   expect(await send({ type: "claim", group: "q" })()).toMatchObject({ result: { tabs: [] } });
   browser.held.get(1)?.resolve();
@@ -871,7 +873,7 @@ test("release waits for an attach in flight, and nothing attaches after it", asy
   await send({ type: "claim", group: "p" })();
   browser.held.set(101, deferred());
   const opening = send({ type: "open", group: "p", url: "about:blank" });
-  await until(() => browser.scripted.includes(101));
+  await until(() => browser.attachStarted.has(101));
   const release = send({ type: "release", group: "p", close: false });
   await Bun.sleep(20);
   expect(
