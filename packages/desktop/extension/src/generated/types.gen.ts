@@ -221,6 +221,7 @@ export type GroupIdentity = {
 
 export type GroupInventory = {
     groups: Array<OwnedGroup>;
+    owner_review?: Array<UnverifiedGroup>;
     warning: boolean;
 };
 
@@ -326,6 +327,11 @@ export type RecorderSettings = {
     queuedFrames: number;
     secretCache: number;
     secretTimeoutMs: number;
+};
+
+export type UnverifiedGroup = {
+    project: string;
+    tabs: number;
 };
 
 export type VideoLeaseFailure = 'invalid_request' | 'target_closed' | 'capacity' | 'expired' | 'unavailable';

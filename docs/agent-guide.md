@@ -40,7 +40,12 @@ nddev-browseruse session close docs         # also closes the session's tabs
   for owner review. Extension 0.2.6 and title-only legacy groups cannot be migrated safely;
   never infer ownership or close their tabs from a matching name. Check `capabilities`:
   `group_control` and `terminal_groups` are available on 0.2.11; `durable_ownership` and
-  `orphan_cleanup` require 0.2.12 on both sides.
+  `orphan_cleanup` require 0.2.12 on both sides. Use 0.2.13 or later for strict
+  creation-time ownership. `session list` marks legacy candidates and quarantined groups
+  as owner review, not agent targets.
+- On Chrome, explicitly create new tabs with `context.newPage()` and navigate them as needed.
+  Chrome cannot prove that a popup or link opened by a page was triggered by the agent rather
+  than the owner. Such tabs stay outside the session, even inside its group.
 - `[public.lifecycle]` configures per-session, per-project, and global site-tab limits, and a
   global warning threshold (defaults: 32, 32, 48, and 4). Kept and last-known quarantined counts
   also contribute. At the threshold the CLI inventory warns and the browser badge changes.
@@ -375,9 +380,8 @@ one exists.
   `await download.saveAs(artifacts + "/" + download.suggestedFilename())`. `path()`,
   `createReadStream()` and `failure()` work too, also after the page closed. The file is the one the
   browser saved, kept in the session, so a form's POST, a link that works once and a `blob:` all
-  work, and the owner's download folder keeps no copy. A file that opens in a new tab is reported on
-  the tab that opened it; its `suggestedFilename()` is the name the browser saved it under, so it
-  reads `report (1).pdf` when the owner's folder already holds a `report.pdf`.
+  work, and the owner's download folder keeps no copy. A download from an unverified new tab
+  remains outside the session.
 - **Before a destructive action,** such as delete, send or pay, confirm the target with a snapshot
   or a labelled screenshot.
 

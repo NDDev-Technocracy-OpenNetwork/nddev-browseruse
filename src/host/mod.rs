@@ -1691,14 +1691,16 @@ impl Host {
                 if !supported {
                     Err(Refusal::ExtensionUnavailable)
                 } else {
-                    self.refusable(json!({ "type": "ownership" }))
+                    self.refusable(json!({ "type": "ownership", "ownerReview": true }))
                         .await
                         .and_then(|value| {
                             use nddev_browseruse_contract::OwnershipState;
                             let mut inventory: nddev_browseruse_contract::GroupInventory =
                                 serde_json::from_value(value)
                                     .map_err(|_| Refusal::InvalidRequest)?;
-                            if inventory.groups.len() > self.config.lifecycle.groups_limit {
+                            if inventory.groups.len() > self.config.lifecycle.groups_limit
+                                || inventory.owner_review.len() > self.config.lifecycle.groups_limit
+                            {
                                 return Err(Refusal::Capacity);
                             }
                             let state = self.state();

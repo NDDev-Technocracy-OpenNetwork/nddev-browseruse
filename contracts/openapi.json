@@ -691,6 +691,12 @@
               "$ref": "#/components/schemas/OwnedGroup"
             }
           },
+          "owner_review": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnverifiedGroup"
+            }
+          },
           "warning": {
             "type": "boolean"
           }
@@ -1038,6 +1044,23 @@
           "secretTimeoutMs": {
             "type": "integer",
             "format": "int64",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "UnverifiedGroup": {
+        "type": "object",
+        "required": [
+          "project",
+          "tabs"
+        ],
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "tabs": {
+            "type": "integer",
             "minimum": 0
           }
         },

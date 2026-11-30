@@ -822,9 +822,23 @@ async fn client(words: &[&str]) -> ExitCode {
                             ) {
                                 continue;
                             }
-                            rows.push(serde_json::json!({
+                            let mut row = serde_json::json!({
                                 "project": group.identity.project, "tabs": group.tabs,
                                 "executor": false, "ownership": group,
+                            });
+                            if matches!(
+                                group.state,
+                                nddev_browseruse_contract::OwnershipState::Quarantined
+                            ) {
+                                row["notice"] = "Owner unknown; for the owner to review.".into();
+                            }
+                            rows.push(row);
+                        }
+                        for group in inventory.owner_review {
+                            rows.push(serde_json::json!({
+                                "project": group.project, "tabs": group.tabs, "executor": false,
+                                "ownership": "owner_unknown",
+                                "notice": "Owner unknown; for the owner to review.",
                             }));
                         }
                     }

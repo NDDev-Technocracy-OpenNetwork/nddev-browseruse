@@ -210,6 +210,7 @@ pub struct OwnerRecent {
         GroupStatus,
         GroupIdentity,
         GroupInventory,
+        lifecycle::UnverifiedGroup,
         lifecycle::OwnedGroup,
         lifecycle::OwnershipState,
         GroupDashboard,
