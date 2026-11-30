@@ -1431,7 +1431,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
       .catch(() => undefined);
     return;
   }
-  if (method === "Page.downloadWillBegin" && !source.sessionId) announce(tab, fields);
+  if (method === "Page.downloadWillBegin") announce(tab, fields);
   restore.track(tab, !source.sessionId, method, fields);
   forward({ type: "event", tab, session: source.sessionId, method, params });
 });
