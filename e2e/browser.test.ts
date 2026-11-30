@@ -1358,6 +1358,37 @@ test("commands larger than Chrome passes from a host reach the page, and a comma
   }
 }, 120_000);
 
+test("an oversized browser reply leaves both agent sessions responsive", async () => {
+  await observation("full");
+  try {
+    await opened("native-limit");
+    await opened("native-peer");
+    expect((await run("native-peer", "state.counter = 40; return state.counter")).body.value).toBe(
+      "40",
+    );
+    const result = await run(
+      "native-limit",
+      `const page = await context.newPage();
+       try {
+         const intact = await page.evaluate(() => "x".repeat(2_000_000));
+         if (intact.length !== 2_000_000) return "short reply";
+         try {
+           await page.evaluate(() => "x".repeat(40_000_000));
+           return "unexpected large reply";
+         } catch {
+           return "refused " + (await page.evaluate(() => 6 * 7));
+         }
+       } finally { await page.close(); }`,
+    );
+    expect(result.body.value).toBe("refused 42");
+    expect((await run("native-peer", "return state.counter + 2")).body.value).toBe("42");
+  } finally {
+    await cli("session", "close", "native-limit", "--close-tabs");
+    await cli("session", "close", "native-peer", "--close-tabs");
+    await observation("standard");
+  }
+}, 120_000);
+
 test("history navigation completes when the browser restores a page from its back-forward cache", async () => {
   await opened("history");
   try {

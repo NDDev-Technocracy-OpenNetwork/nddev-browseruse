@@ -41,8 +41,10 @@ const TO_EXTENSION_LIMIT: usize = 1_048_576;
 /// body escapes control characters already; only `"` and `\` grow), which keeps every part with
 /// its envelope within [`TO_EXTENSION_LIMIT`].
 const PART_BYTES: usize = 500 * 1024;
-/// Chrome sends at most 64 MiB; large CDP results (screenshots) stay well below this.
-const FROM_EXTENSION_LIMIT: usize = 32 * 1_048_576;
+/// Chrome will not send a frame beyond this protocol limit.
+const CHROME_FROM_EXTENSION_LIMIT: usize = 64 * 1_048_576;
+/// Application limit for allocating, decoding and handling a message.
+const FROM_EXTENSION_LIMIT: usize = nddev_browseruse_contract::EXTENSION_MESSAGE_BYTES;
 const EXTENSION_REPLY: Duration = Duration::from_secs(30);
 const CONTROL_CONNECTIONS: usize = 16;
 const CONTROL_IO: Duration = Duration::from_secs(5);
@@ -476,19 +478,36 @@ fn bind(path: &Path) -> Result<socket::Listener, HostError> {
 }
 
 async fn read_message<R: AsyncRead + Unpin>(reader: &mut R) -> std::io::Result<Option<Vec<u8>>> {
-    let mut length = [0; 4];
-    match reader.read_exact(&mut length).await {
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
-        Err(error) => return Err(error),
+    loop {
+        let mut header = [0; 4];
+        if reader.read(&mut header[..1]).await? == 0 {
+            return Ok(None);
+        }
+        reader.read_exact(&mut header[1..]).await?;
+        let length = u32::from_ne_bytes(header) as usize;
+        if length > CHROME_FROM_EXTENSION_LIMIT {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        if length <= FROM_EXTENSION_LIMIT {
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).await?;
+            return Ok(Some(body));
+        }
+
+        // Read through the complete frame before looking for another header.
+        let mut buffer = [0; 8192];
+        let mut remaining = length;
+        while remaining != 0 {
+            let chunk = remaining.min(buffer.len());
+            reader.read_exact(&mut buffer[..chunk]).await?;
+            remaining -= chunk;
+        }
+        tracing::warn!(
+            event.name = "browser.extension.message",
+            outcome = "rejected",
+            error.type = "frame_too_large"
+        );
     }
-    let length = u32::from_ne_bytes(length) as usize;
-    if length > FROM_EXTENSION_LIMIT {
-        return Err(std::io::ErrorKind::InvalidData.into());
-    }
-    let mut body = vec![0; length];
-    reader.read_exact(&mut body).await?;
-    Ok(Some(body))
 }
 
 /// Native messaging framing: a native-endian u32 length, then UTF-8 JSON.
@@ -2762,6 +2781,19 @@ mod tests {
         let mut oversized = ((FROM_EXTENSION_LIMIT + 1) as u32).to_ne_bytes().to_vec();
         oversized.extend_from_slice(b"{}");
         assert!(read_message(&mut oversized.as_slice()).await.is_err());
+        let mut partial_header = &[1, 0][..];
+        assert_eq!(
+            read_message(&mut partial_header).await.unwrap_err().kind(),
+            std::io::ErrorKind::UnexpectedEof
+        );
+        let impossible = ((CHROME_FROM_EXTENSION_LIMIT + 1) as u32).to_ne_bytes();
+        assert_eq!(
+            read_message(&mut impossible.as_slice())
+                .await
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::InvalidData
+        );
     }
 
     #[tokio::test]

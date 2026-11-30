@@ -150,7 +150,7 @@ export type FrontendConfig = {
      */
     awakeIdleMs: number;
     /**
-     * Maximum estimated bytes in one native-message batch, per extension connection.
+     * Maximum serialized UTF-8 bytes in one native-message batch, per extension connection.
      */
     batchBytes: number;
     /**
@@ -161,6 +161,10 @@ export type FrontendConfig = {
      * Monotonic revision of the prominent disclosure accepted in this browser profile.
      */
     consentRevision: number;
+    /**
+     * Native protocol ceiling, projected to the extension and independent of the joined-body setting.
+     */
+    extensionMessageBytes: number;
     guideUrl: string;
     /**
      * Desired profile for a new installation; effective collection remains Off until consent.

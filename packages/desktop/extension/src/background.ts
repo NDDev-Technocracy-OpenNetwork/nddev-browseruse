@@ -337,49 +337,99 @@ async function badge(): Promise<void> {
   await chrome.action.setBadgeText({ text });
 }
 
-// CDP events go to a host that takes them in batches as one message per burst: every message the
-// host gets costs a native-messaging round of its own, and a page's flood of events (WebSocket
-// frames, network traffic) would otherwise queue ahead of command answers. A batch closes at the
-// end of the current task, or once it holds `BATCH_EVENTS` events or about `BATCH_BYTES`; every
-// other message sends the batch first, so the host sees everything in its order.
+// Batch adjacent CDP events without delaying command replies or exceeding the wire bounds.
+const encoder = new TextEncoder();
+const batchEnvelopeBytes = JSON.stringify({ type: "events", events: [] }).length;
+const inlineRequestBodyBytes = 256 * 1024;
+
+type CdpEvent = { type: "event"; method: string; params?: unknown } & Record<string, unknown>;
 
 let batches = false;
-let batch: object[] = [];
+let batch: CdpEvent[] = [];
 let batchBytes = 0;
 let batchTimer: ReturnType<typeof setTimeout> | undefined;
+
+function wireSize(message: object): number {
+  try {
+    const json = JSON.stringify(message);
+    // UTF-8 cannot occupy fewer bytes than the UTF-16 units of the serialized JSON.
+    if (json === undefined) return Infinity;
+    return json.length > config.extensionMessageBytes
+      ? json.length
+      : encoder.encode(json).byteLength;
+  } catch {
+    return Infinity;
+  }
+}
+
+function post(message: object, bytes?: number): boolean {
+  if (!port) return true;
+  if ((bytes ?? wireSize(message)) > config.extensionMessageBytes) return false;
+  port.postMessage(message);
+  return true;
+}
 
 function flush(): void {
   clearTimeout(batchTimer);
   batchTimer = undefined;
   if (batch.length === 0) return;
   const events = batch;
+  const bytes = batchBytes;
   batch = [];
   batchBytes = 0;
-  port?.postMessage(events.length === 1 ? events[0] : { type: "events", events });
+  const first = events[0];
+  // The size of the envelope also bounds the single-event spelling.
+  post(events.length === 1 && first ? first : { type: "events", events }, bytes);
 }
 
-// A rough size: the parts of an event that can be large, and an allowance for the rest.
-function weight(params: Record<string, unknown>): number {
-  const text = (value: unknown) => (typeof value === "string" ? value.length : 0);
-  const response = params.response as { payloadData?: unknown } | undefined;
-  const request = params.request as { postData?: unknown } | undefined;
-  return 512 + text(params.data) + text(response?.payloadData) + text(request?.postData);
+function inlineBodyFits(postData: unknown, entries: unknown): boolean {
+  let remaining = inlineRequestBodyBytes;
+  const fits = (text: unknown) => {
+    if (typeof text !== "string") return true;
+    if (text.length > remaining) return false;
+    remaining -= encoder.encode(text).byteLength;
+    return remaining >= 0;
+  };
+  if (!fits(postData)) return false;
+  if (!Array.isArray(entries)) return true;
+  for (const entry of entries as { bytes?: unknown }[]) {
+    // Each entry also occupies space for its object and array punctuation.
+    remaining -= 16;
+    if (remaining < 0 || !fits(entry?.bytes)) return false;
+  }
+  return true;
 }
 
-function forward(event: { type: "event"; params?: unknown } & Record<string, unknown>): void {
-  if (!batches) {
-    send(event);
+function omitLargeInlineBody(event: CdpEvent): CdpEvent {
+  if (event.method !== "Network.requestWillBeSent" && event.method !== "Fetch.requestPaused")
+    return event;
+  const params = event.params as { request?: Record<string, unknown> } | undefined;
+  const request = params?.request;
+  if (!request) return event;
+  const { postData, postDataEntries, ...metadata } = request;
+  if (inlineBodyFits(postData, postDataEntries)) return event;
+  return { ...event, params: { ...params, request: { ...metadata, hasPostData: true } } };
+}
+
+function forward(event: CdpEvent): void {
+  const bounded = omitLargeInlineBody(event);
+  const bytes = wireSize(bounded);
+  if (bytes > config.extensionMessageBytes) return;
+  if (!batches || batchEnvelopeBytes + bytes > config.batchBytes) {
+    flush();
+    post(bounded, bytes);
     return;
   }
-  batch.push(event);
-  batchBytes += weight((event.params ?? {}) as Record<string, unknown>);
+  if (batch.length > 0 && batchBytes + 1 + bytes > config.batchBytes) flush();
+  batchBytes += (batch.length === 0 ? batchEnvelopeBytes : 1) + bytes;
+  batch.push(bounded);
   if (batch.length >= config.batchEvents || batchBytes >= config.batchBytes) flush();
   else batchTimer ??= setTimeout(flush, 0);
 }
 
-function send(message: object): void {
+function send(message: object): boolean {
   flush();
-  port?.postMessage(message);
+  return post(message);
 }
 
 type Reported =
@@ -512,18 +562,26 @@ async function reloadFor(version: string): Promise<void> {
 async function handle(message: Answered): Promise<void> {
   retry = 1000;
   try {
-    send({ type: "result", id: message.id, result: await dispatch(message) });
+    if (send({ type: "result", id: message.id, result: await dispatch(message) })) return;
   } catch (error) {
     const refusal = error instanceof Refusal;
-    send({
-      type: "result",
-      id: message.id,
-      error: {
-        code: refusal ? error.message : "cdp_error",
-        message: refusal ? error.message : String((error as Error).message ?? error),
-      },
-    });
+    if (
+      send({
+        type: "result",
+        id: message.id,
+        error: {
+          code: refusal ? error.message : "cdp_error",
+          message: refusal ? error.message : String((error as Error).message ?? error),
+        },
+      })
+    )
+      return;
   }
+  send({
+    type: "result",
+    id: message.id,
+    error: { code: "capacity", message: "Native result exceeds the size limit" },
+  });
 }
 
 // The attachment through which an agent may still act on a tab.

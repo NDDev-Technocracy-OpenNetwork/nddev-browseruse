@@ -21,6 +21,13 @@ pub use lifecycle::{
 mod native;
 pub use native::{AdbSettings, NativeSettings};
 
+/// The most bytes accepted from one native extension message.
+pub const EXTENSION_MESSAGE_BYTES: usize = 32 * 1_048_576;
+
+const fn extension_message_bytes() -> u32 {
+    EXTENSION_MESSAGE_BYTES as u32
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Observation {
@@ -71,10 +78,14 @@ pub struct FrontendConfig {
     pub refresh_ms: u32,
     /// Maximum events in one native-message batch, per extension connection.
     pub batch_events: u32,
-    /// Maximum estimated bytes in one native-message batch, per extension connection.
+    /// Maximum serialized UTF-8 bytes in one native-message batch, per extension connection.
     pub batch_bytes: u32,
     /// Maximum joined message bytes, per extension connection.
     pub parts_bytes: u32,
+    /// Native protocol ceiling, projected to the extension and independent of the joined-body setting.
+    #[serde(default = "extension_message_bytes")]
+    #[schema(required = true)]
+    pub extension_message_bytes: u32,
     pub guide_url: String,
     pub privacy_url: String,
     pub install_url: String,
@@ -135,6 +146,7 @@ impl Settings {
             || !(1..=128).contains(&public.batch_events)
             || !(1024..=4_194_304).contains(&public.batch_bytes)
             || !(1024..=33_554_432).contains(&public.parts_bytes)
+            || public.extension_message_bytes != extension_message_bytes()
             || [&public.guide_url, &public.privacy_url, &public.install_url]
                 .iter()
                 .any(|url| {

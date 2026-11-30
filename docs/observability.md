@@ -98,6 +98,10 @@ The journal removes these recognized secret fields before retention:
 - values typed into password, one-time-code and payment fields;
 - multipart and unstructured request bodies.
 
+The extension omits large inline request bodies from browser events and preserves the request
+metadata. Event batches are bounded by serialized UTF-8 size. The native host discards an
+oversized complete frame without ending the browser connection or disturbing other sessions.
+
 Unrecognized sensitive content in ordinary page text can remain in a Full journal.
 Private sites omit content; Off disables collection. Operational results still reach
 the chosen agent to carry out the owner's request in every profile.
