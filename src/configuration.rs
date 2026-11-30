@@ -190,6 +190,37 @@ fn configure_in(directory: &Path, values: &NativeOverrides) -> Result<(), IoErro
             .insert(section.into(), value);
         migrated = true;
     }
+    let lifecycle_defaults = &defaults["public"]["lifecycle"];
+    for key in [
+        "sessionTabLimit",
+        "projectTabLimit",
+        "totalTabLimit",
+        "warningTabs",
+    ] {
+        let field = |table: &toml::Value| {
+            table
+                .get("public")
+                .and_then(|public| public.get("lifecycle"))
+                .is_some_and(|lifecycle| lifecycle.get(key).is_some())
+        };
+        if field(&common) || field(&selected) {
+            continue;
+        }
+        let public = common
+            .as_table_mut()
+            .ok_or(IoError::InvalidConfiguration)?
+            .entry("public")
+            .or_insert_with(|| toml::Value::Table(Default::default()))
+            .as_table_mut()
+            .ok_or(IoError::InvalidConfiguration)?;
+        public
+            .entry("lifecycle")
+            .or_insert_with(|| toml::Value::Table(Default::default()))
+            .as_table_mut()
+            .ok_or(IoError::InvalidConfiguration)?
+            .insert(key.to_owned(), lifecycle_defaults[key].clone());
+        migrated = true;
+    }
     for (name, value) in [
         ("runtimeDirectory", &values.runtime_directory),
         ("defaultDevice", &values.default_device),
@@ -344,6 +375,31 @@ mod tests {
             file(&directory.path().join("common.toml")).unwrap(),
             delivered
         );
+    }
+
+    #[test]
+    fn installing_over_existing_lifecycle_limits_adds_only_missing_tab_limits() {
+        let directory = private_fixture();
+        let mut old: toml::Value = toml::from_str(include_str!("../config/common.toml")).unwrap();
+        let lifecycle = old["public"]["lifecycle"].as_table_mut().unwrap();
+        for key in [
+            "sessionTabLimit",
+            "projectTabLimit",
+            "totalTabLimit",
+            "warningTabs",
+        ] {
+            lifecycle.remove(key);
+        }
+        lifecycle.insert("orphanGraceMs".into(), 12_000.into());
+        std::fs::write(
+            directory.path().join("common.toml"),
+            toml::to_string(&old).unwrap(),
+        )
+        .unwrap();
+        configure_in(directory.path(), &Default::default()).unwrap();
+        let settings = read(directory.path()).unwrap();
+        assert_eq!(settings.public.lifecycle.orphan_grace_ms, 12_000);
+        assert_eq!(settings.public.lifecycle.warning_tabs, 4);
     }
 
     #[test]

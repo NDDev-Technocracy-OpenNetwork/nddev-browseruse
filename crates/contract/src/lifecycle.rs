@@ -13,6 +13,10 @@ pub struct LifecycleSettings {
     pub orphan_grace_ms: u64,
     /// Durable group records in one browser profile, including groups awaiting cleanup.
     pub groups_limit: usize,
+    pub session_tab_limit: usize,
+    pub project_tab_limit: usize,
+    pub total_tab_limit: usize,
+    pub warning_tabs: usize,
     /// An active video renews its reservation at this interval, outside execution requests.
     pub recording_heartbeat_ms: u64,
     /// A lost recording owner cannot keep its session alive beyond this reservation.
@@ -26,6 +30,10 @@ impl LifecycleSettings {
             && self.sweep_interval_ms <= self.idle_timeout_ms
             && (100..=30_000).contains(&self.orphan_grace_ms)
             && (1..=64).contains(&self.groups_limit)
+            && (1..=crate::control::MAX_TABS).contains(&self.session_tab_limit)
+            && (self.session_tab_limit..=self.total_tab_limit).contains(&self.project_tab_limit)
+            && (self.project_tab_limit..=256).contains(&self.total_tab_limit)
+            && (1..=self.total_tab_limit).contains(&self.warning_tabs)
             && (1000..=30_000).contains(&self.recording_heartbeat_ms)
             && (3000..=120_000).contains(&self.recording_lease_ms)
             && self.recording_lease_ms >= self.recording_heartbeat_ms * 3
@@ -99,6 +107,35 @@ pub struct GroupIdentity {
     pub id: String,
     pub project: String,
     pub created_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OwnershipState {
+    Active,
+    Idle,
+    Closing,
+    Orphaned,
+    Quarantined,
+    Kept,
+}
+
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OwnedGroup {
+    pub identity: GroupIdentity,
+    pub state: OwnershipState,
+    pub tabs: usize,
+    pub verified_tabs: usize,
+}
+
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GroupInventory {
+    pub warning: bool,
+    pub groups: Vec<OwnedGroup>,
 }
 
 /// Bounded aggregate counters. No operation arguments or page-content fields are retained here.

@@ -17,6 +17,10 @@ fn fixture() -> (Arc<Host>, mpsc::Receiver<Vec<u8>>, tempfile::TempDir) {
                 sweep_interval_ms: 1000,
                 orphan_grace_ms: 10_000,
                 groups_limit: 32,
+                session_tab_limit: 32,
+                project_tab_limit: 32,
+                total_tab_limit: 48,
+                warning_tabs: 4,
                 recording_heartbeat_ms: 10000,
                 recording_lease_ms: 30000,
             },
@@ -107,6 +111,13 @@ async fn discovery_reports_this_hosts_loaded_contract_without_creating_browser_w
     assert_eq!(caps.idle_timeout_ms, host.config.lifecycle.idle_timeout_ms);
     assert!(caps.browser_ready && caps.owned_sessions && caps.cancellation && caps.drained_close);
     assert!(!caps.group_control && !caps.terminal_groups);
+    assert!(!caps.durable_ownership && !caps.orphan_cleanup);
+    assert!(matches!(
+        host.handle(Request::Ownership).await,
+        Reply::Refused {
+            refusal: Refusal::ExtensionUnavailable
+        }
+    ));
     assert!(host.state().sessions.is_empty());
     assert!(host.pending().is_empty());
     assert!(queue.try_recv().is_err());

@@ -312,6 +312,12 @@ impl Writer {
             }
         };
         let fold = match kind {
+            "lifecycle" => {
+                put("event", class(&raw["event"], 64));
+                put("group", class(&raw["group"], 32));
+                put("atMs", raw["atMs"].as_u64().map(Value::from));
+                None
+            }
             "execution" => {
                 put("id", raw["id"].as_u64().map(Value::from));
                 put("ok", raw["ok"].as_bool().map(Value::from));

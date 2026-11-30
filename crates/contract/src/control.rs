@@ -68,6 +68,10 @@ pub enum Request {
         close_tabs: bool,
     },
     Sessions,
+    Ownership,
+    Reclaim {
+        session: OwnedSession,
+    },
     Close {
         project: String,
         close_tabs: bool,
@@ -94,6 +98,8 @@ impl std::fmt::Debug for Request {
             Self::ExecuteOwned { .. } => "Request::ExecuteOwned(REDACTED)",
             Self::CloseOwned { .. } => "Request::CloseOwned(REDACTED)",
             Self::Sessions => "Request::Sessions",
+            Self::Ownership => "Request::Ownership",
+            Self::Reclaim { .. } => "Request::Reclaim(REDACTED)",
             Self::Close { .. } => "Request::Close(REDACTED)",
             Self::Execute { .. } => "Request::Execute(REDACTED)",
             Self::Update => "Request::Update",
@@ -151,6 +157,7 @@ pub enum Reply {
     Sessions {
         sessions: Vec<view::Session>,
     },
+    Ownership(crate::GroupInventory),
     Closed,
     Executed(view::Outcome),
     Updated {

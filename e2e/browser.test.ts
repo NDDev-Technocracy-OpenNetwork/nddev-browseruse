@@ -483,24 +483,7 @@ beforeAll(async () => {
       savefile: { default_directory: downloadsFolder },
     }),
   );
-  observer = await launchFixture(profile, {
-    executablePath: chromeExecutable,
-    headless: process.env.NDS_TEST_HEADED !== "1",
-    env,
-    // The owner's browser keeps the back-forward cache; Playwright turns it off by default.
-    ignoreDefaultArgs: ["--disable-back-forward-cache", "--disable-sync"],
-    // Tabs keep their window's own size, as in the owner's browser: the observer emulates none.
-    viewport: null,
-    args: [
-      "--remote-debugging-port=0",
-      "--enable-local-sync-backend",
-      `--local-sync-backend-dir=${join(root, "loopback-sync")}`,
-      "--window-size=800,800",
-      `--disable-extensions-except=${installed},${foreign}`,
-      `--load-extension=${installed},${foreign}`,
-      ...(process.env.NDS_E2E_DIAGNOSTICS === "1" ? ["--enable-logging=stderr"] : []),
-    ],
-  });
+  observer = await launchObserver();
   const port = readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n")[0];
   defaults = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
   await (await defaults.newBrowserCDPSession()).send("Browser.setDownloadBehavior", {
@@ -573,6 +556,27 @@ beforeAll(async () => {
     await Bun.sleep(100);
   }
 }, 180_000);
+
+function launchObserver(restore = false): Promise<BrowserContext> {
+  return launchFixture(profile, {
+    executablePath: chromeExecutable,
+    headless: process.env.NDS_TEST_HEADED !== "1",
+    env,
+    // The owner's browser keeps the back-forward cache; Playwright turns it off by default.
+    ignoreDefaultArgs: ["--disable-back-forward-cache", "--disable-sync"],
+    viewport: null,
+    args: [
+      "--remote-debugging-port=0",
+      "--enable-local-sync-backend",
+      `--local-sync-backend-dir=${join(root, "loopback-sync")}`,
+      "--window-size=800,800",
+      `--disable-extensions-except=${installed},${foreign}`,
+      `--load-extension=${installed},${foreign}`,
+      ...(restore ? ["--restore-last-session"] : []),
+      ...(process.env.NDS_E2E_DIAGNOSTICS === "1" ? ["--enable-logging=stderr"] : []),
+    ],
+  });
+}
 
 afterAll(async () => {
   await defaults?.close().catch(() => undefined);
@@ -751,6 +755,8 @@ test("an embedding client discovers capabilities without starting a browser sess
     drained_close: true,
     group_control: true,
     terminal_groups: true,
+    durable_ownership: true,
+    orphan_cleanup: true,
     idle_timeout_ms: 300000,
     max_sessions: 8,
     max_tabs: 32,
@@ -3261,7 +3267,7 @@ test("the group control tab shows local analytics and hands retained pages back 
   await saved.goto("chrome://sync-internals/");
   await opened("dashboard");
   try {
-    const group = await savedGroup(saved, "dashboard");
+    await savedGroup(saved, "dashboard");
     const ran = await run(
       "dashboard",
       `const page = await context.newPage(); await page.goto("${origin}/?dashboard"); return context.pages().map(page => page.url())`,
@@ -3324,14 +3330,20 @@ test("the group control tab shows local analytics and hands retained pages back 
     const retained = await observed("/?dashboard");
     expect(retained).toBeDefined();
     await dashboard.locator("#keep").click();
-    for (let attempt = 0; attempt < 100 && !dashboard.isClosed(); attempt++) await Bun.sleep(50);
-    expect(dashboard.isClosed()).toBe(true);
+    await expect
+      .poll(async () => (await cli("session", "ownership")).body.groups)
+      .toContainEqual(
+        expect.objectContaining({
+          identity: expect.objectContaining({ project: "dashboard" }),
+          state: "kept",
+        }),
+      );
     expect(retained?.isClosed()).toBe(false);
-    expect((await cli("session", "list")).body).not.toContainEqual(
-      expect.objectContaining({ project: "dashboard" }),
+    expect((await cli("session", "list")).body).toContainEqual(
+      expect.objectContaining({ project: "dashboard", executor: false }),
     );
-    await savedGroupRemoved(saved, group);
     await retained?.close();
+    await dashboard.close();
   } finally {
     await cli("session", "close", "dashboard", "--close-tabs");
     await saved.close();
@@ -3352,8 +3364,9 @@ test("the owner's switch revokes sessions until control is enabled again", async
 });
 
 test("a lost host ends its group and its replacement starts without old browser authority", async () => {
-  const owner = await observed("/owner");
-  expect(owner).toBeDefined();
+  const owner = (await observed("/owner")) ?? (await observer.newPage());
+  if (owner.url() !== `${origin}/owner`) await owner.goto(`${origin}/owner`);
+  await opened("acceptance");
   const leftover = join(area("acceptance"), "before-loss.png");
   const written = await run(
     "acceptance",
@@ -3383,6 +3396,15 @@ test("a lost host ends its group and its replacement starts without old browser 
   // No executor outlives its host, and the dead host's artifacts are gone.
   expect(processes(cdpEndpoint)).toEqual([]);
   expect(existsSync(leftover)).toBe(false);
+  await expect
+    .poll(async () => (await cli("session", "ownership")).body.groups, {
+      timeout: 25_000,
+    })
+    .not.toContainEqual(
+      expect.objectContaining({
+        identity: expect.objectContaining({ project: "acceptance" }),
+      }),
+    );
   const reopened = await opened("acceptance");
   expect(Number(reopened.body.tabs)).toBe(0);
   const reclaimed = await run(
@@ -3503,7 +3525,7 @@ test("host loss automatically removes an abandoned agent group", async () => {
       }
     }
     expect(ready).toBe(true);
-    expect(abandoned?.isClosed()).toBe(true);
+    await expect.poll(() => abandoned?.isClosed(), { timeout: 25_000 }).toBe(true);
     expect(
       await inspector.evaluate(async (id) => {
         const api = globalThis as unknown as {
@@ -3527,6 +3549,73 @@ test("host loss automatically removes an abandoned agent group", async () => {
     await owner.close();
   }
 });
+
+test("exact-generation reclaim after executor loss preserves a foreign tab in the same group", async () => {
+  const project = "reclaim-fixture";
+  const created = await cli("session", "new", project, "--recoverable");
+  expect(created.code).toBe(0);
+  const owner = await observer.newPage();
+  const inspector = await observer.newPage();
+  const stdin = JSON.stringify(created.body);
+  const reclaim = async (handle: string) => {
+    const child = Bun.spawn([binary, "session", "reclaim"], {
+      env,
+      stdin: Buffer.from(handle),
+      stdout: "ignore",
+      stderr: "ignore",
+    });
+    return child.exited;
+  };
+  try {
+    await opened(project);
+    const result = await run(
+      project,
+      `const page = await context.newPage(); await page.goto("${origin}/?reclaim"); return "ready"`,
+    );
+    expect(result.body.value).toBe("ready");
+    await owner.goto(`${origin}/?foreign-reclaim`);
+    await inspector.goto(`chrome-extension://${extensionId}/popup.html`);
+    await inspector.evaluate(
+      async ({ owned, foreign }) => {
+        const api = globalThis as unknown as {
+          chrome: {
+            tabs: {
+              query(info: object): Promise<{ id?: number; groupId: number }[]>;
+              group(options: { tabIds: number[]; groupId: number }): Promise<number>;
+            };
+          };
+        };
+        const [agent] = await api.chrome.tabs.query({ url: owned });
+        const [other] = await api.chrome.tabs.query({ url: foreign });
+        if (!agent || agent.groupId < 0 || other?.id === undefined)
+          throw new Error("missing test tabs");
+        await api.chrome.tabs.group({ tabIds: [other.id], groupId: agent.groupId });
+      },
+      { owned: `${origin}/?reclaim`, foreign: `${origin}/?foreign-reclaim` },
+    );
+    const pids = processes(area(project));
+    expect(pids.length).toBeGreaterThan(0);
+    for (const pid of pids) process.kill(pid, "SIGKILL");
+    await expect.poll(() => processes(area(project)), { timeout: 10_000 }).toEqual([]);
+    expect((await cli("session", "ownership")).body.groups).toContainEqual(
+      expect.objectContaining({
+        identity: expect.objectContaining({ project }),
+        tabs: 2,
+        verifiedTabs: 1,
+      }),
+    );
+    expect(await reclaim(JSON.stringify({ ...created.body, generation: "wrong" }))).toBe(2);
+    const owned = await observed("/?reclaim");
+    expect(owned?.isClosed()).toBe(false);
+    expect(await reclaim(stdin)).toBe(0);
+    expect(owned?.isClosed()).toBe(true);
+    expect(owner.isClosed()).toBe(false);
+  } finally {
+    await cli("session", "close", project);
+    await inspector.close();
+    await owner.close();
+  }
+}, 60_000);
 
 // The extension reloads itself when its installed files are newer, which ends
 // this host. Chrome for Testing disables command-line extensions on reload, so
@@ -3762,6 +3851,43 @@ test.skipIf(windows)("a replaced host binary takes over once no session is open"
   // The new host runs the installed binary: nothing is newer, so it stays.
   expect((await cli("update")).body).toEqual({ reload: false, restart: false });
 });
+
+test.skipIf(process.platform !== "linux")(
+  "Chrome session restore quarantines a group without numeric tab authority",
+  async () => {
+    const project = "restore-quarantine";
+    await opened(project);
+    const result = await run(
+      project,
+      `const page = await context.newPage(); await page.goto("${origin}/?restored"); return "ready"`,
+    );
+    expect(result.body.value).toBe("ready");
+    const isProject = (entry: { identity?: { project?: string } }) =>
+      entry.identity?.project === project;
+    const active = (await cli("session", "ownership")).body.groups as {
+      identity: { project: string; id: string };
+    }[];
+    const group = active.find(isProject)?.identity.id;
+    expect(group).toBeDefined();
+    await observer.close();
+    observer = await launchObserver(true);
+    await expect
+      .poll(async () => (await cli("session", "ownership")).body.groups, {
+        timeout: 35_000,
+      })
+      .toContainEqual(
+        expect.objectContaining({
+          identity: expect.objectContaining({ project, id: group }),
+          state: "quarantined",
+          tabs: 1,
+          verifiedTabs: 0,
+        }),
+      );
+    expect((await cli("session", "close", project)).code).toBe(2);
+    expect(await observed("/?restored")).toBeDefined();
+  },
+  60_000,
+);
 
 test("an updated install asks the unpacked extension to reload", async () => {
   const manifestPath = join(installed, "manifest.json");

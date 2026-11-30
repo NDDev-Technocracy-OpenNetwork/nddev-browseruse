@@ -1,7 +1,10 @@
-import type { GroupIdentity, LifecycleSettings } from "./generated/types.gen.js";
+import type { GroupIdentity, GroupInventory, LifecycleSettings } from "./generated/types.gen.js";
 
 const STORAGE = "ownedGroups";
+const MEMBERS = "ownedGroupMembers";
 const PAGE = "group.html";
+const validDevice = (value: unknown): value is string =>
+  typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(value);
 type Binding = {
   identity: GroupIdentity;
   group: number;
@@ -9,6 +12,14 @@ type Binding = {
   live: boolean;
   finishing?: Promise<void>;
 };
+type OwnershipEvent =
+  | "group_created"
+  | "tab_created"
+  | "orphaned"
+  | "quarantined"
+  | "close_requested"
+  | "closed"
+  | "kept";
 
 /** Chrome group IDs are session-local. A registry entry plus exactly one control tab proves
  * recovery ownership; neither a group title nor an old numeric ID is enough. */
@@ -17,6 +28,11 @@ export class Groups {
   private readonly identities = new Map<string, GroupIdentity>();
   private readonly bindings = new Map<string, Binding>();
   private readonly anchors = new Map<string, number>();
+  private readonly members = new Map<string, Set<number>>();
+  private readonly kept = new Set<string>();
+  private readonly recovery = new Map<string, string>();
+  private readonly orphaned = new Map<string, number>();
+  private readonly recordedTabs = new Map<string, number>();
   private readonly creating = new Map<string, Promise<void>>();
   private saving: Promise<void> = Promise.resolve();
 
@@ -26,6 +42,7 @@ export class Groups {
     private readonly stop: (project: string, identity: string) => void,
     private readonly failed: () => void,
     private readonly browser = chrome,
+    private readonly event: (identity: GroupIdentity, event: OwnershipEvent) => void = () => {},
   ) {}
 
   isControl(url: string | undefined): boolean {
@@ -56,7 +73,23 @@ export class Groups {
     // can never revive an identity that a completed cleanup removed.
     const write = this.saving.then(() =>
       chrome.storage.local.set({
-        [STORAGE]: { schema: 1, groups: [...this.identities.values()] },
+        [STORAGE]: {
+          schema: 1,
+          groups: [...this.identities.values()],
+          kept: [...this.kept],
+          recovery: Object.fromEntries(this.recovery),
+          recordedTabs: Object.fromEntries(this.recordedTabs),
+        },
+      }),
+    );
+    this.saving = write.catch(() => undefined);
+    return write;
+  }
+
+  private persistMembers(): Promise<void> {
+    const write = this.saving.then(() =>
+      this.browser.storage.session.set({
+        [MEMBERS]: Object.fromEntries([...this.members].map(([id, tabs]) => [id, [...tabs]])),
       }),
     );
     this.saving = write.catch(() => undefined);
@@ -97,7 +130,51 @@ export class Groups {
           id: value.id,
           project: value.project,
           createdAtMs: Number(value.createdAtMs),
+          ...("device" in value && validDevice(value.device) ? { device: value.device } : {}),
         });
+      }
+      if ("kept" in stored && Array.isArray(stored.kept)) {
+        for (const id of stored.kept) {
+          if (typeof id === "string" && this.identities.has(id)) this.kept.add(id);
+        }
+      }
+      if ("recovery" in stored && typeof stored.recovery === "object" && stored.recovery !== null) {
+        for (const [id, digest] of Object.entries(stored.recovery)) {
+          if (
+            this.identities.has(id) &&
+            typeof digest === "string" &&
+            /^[a-f0-9]{64}$/.test(digest)
+          )
+            this.recovery.set(id, digest);
+        }
+      }
+      if (
+        "recordedTabs" in stored &&
+        typeof stored.recordedTabs === "object" &&
+        stored.recordedTabs !== null
+      ) {
+        for (const [id, count] of Object.entries(stored.recordedTabs)) {
+          if (
+            this.identities.has(id) &&
+            typeof count === "number" &&
+            Number.isSafeInteger(count) &&
+            count >= 0 &&
+            count <= 256
+          )
+            this.recordedTabs.set(id, count);
+        }
+      }
+    }
+    const membership: unknown = (await chrome.storage.session.get(MEMBERS))[MEMBERS];
+    if (typeof membership === "object" && membership !== null) {
+      for (const [id, tabs] of Object.entries(membership)) {
+        if (
+          this.identities.has(id) &&
+          Array.isArray(tabs) &&
+          tabs.length <= 256 &&
+          tabs.every((tab) => Number.isSafeInteger(tab) && tab >= 0)
+        )
+          this.members.set(id, new Set(tabs as number[]));
       }
     }
     await this.discover();
@@ -118,10 +195,9 @@ export class Groups {
       }
       const anchor = matches.length === 1 ? matches[0] : undefined;
       if (anchor?.id === undefined || anchor.groupId < 0) continue;
-      const markers = tabs.filter((tab) => {
-        const id = this.marker(tab.url ?? tab.pendingUrl);
-        return tab.groupId === anchor.groupId && id !== undefined && this.identities.has(id);
-      });
+      const markers = tabs.filter(
+        (tab) => tab.groupId === anchor.groupId && this.isControl(tab.pendingUrl ?? tab.url),
+      );
       if (markers.length !== 1) {
         this.conflicts.add(identity.id);
         continue;
@@ -133,6 +209,8 @@ export class Groups {
         anchor: anchor.id,
         live: false,
       });
+      this.orphaned.set(identity.id, Date.now());
+      this.event(identity, this.members.has(identity.id) ? "orphaned" : "quarantined");
     }
   }
 
@@ -150,14 +228,130 @@ export class Groups {
     )?.identity;
   }
 
-  async ensure(project: string): Promise<void> {
+  owns(id: string | undefined, tab: number): boolean {
+    return id !== undefined && this.members.get(id)?.has(tab) === true;
+  }
+
+  async remember(id: string, tab: number): Promise<void> {
+    const members = this.members.get(id);
+    if (members?.has(tab)) return;
+    const project = this.identities.get(id)?.project;
+    if (
+      !members ||
+      members.size >= this.limits.sessionTabLimit ||
+      this.count(project) >= this.limits.projectTabLimit ||
+      this.count() >= this.limits.totalTabLimit
+    )
+      throw new Error("group_capacity");
+    members.add(tab);
+    this.recordedTabs.set(id, members.size);
+    try {
+      await this.persistMembers();
+      await this.persist();
+      const identity = this.identities.get(id);
+      if (identity) this.event(identity, "tab_created");
+    } catch (error) {
+      members.delete(tab);
+      this.recordedTabs.set(id, members.size);
+      throw error;
+    }
+  }
+
+  private count(project?: string): number {
+    let tabs = 0;
+    for (const [id, identity] of this.identities) {
+      if (project === undefined || identity.project === project)
+        tabs += this.members.get(id)?.size ?? this.recordedTabs.get(id) ?? 0;
+    }
+    return tabs;
+  }
+
+  pressured(): boolean {
+    return this.count() >= this.limits.warningTabs;
+  }
+
+  async inventory(): Promise<GroupInventory> {
+    const tabs = await this.browser.tabs.query({});
+    return {
+      warning: this.pressured(),
+      groups: [...this.identities].map(([id, identity]) => {
+        const binding = this.bindings.get(id);
+        const anchors = tabs.filter((tab) => this.marker(tab.pendingUrl ?? tab.url) === id);
+        const anchor = anchors.length === 1 ? anchors[0] : undefined;
+        const area = anchor && anchor.groupId >= 0 ? anchor.groupId : undefined;
+        const siteTabs =
+          area === undefined
+            ? []
+            : tabs.filter(
+                (tab) => tab.groupId === area && !this.isOwnerPage(tab.pendingUrl ?? tab.url),
+              );
+        return {
+          identity,
+          state: this.kept.has(id)
+            ? "kept"
+            : anchors.length > 1 ||
+                this.conflicts.has(id) ||
+                !this.members.has(id) ||
+                area === undefined
+              ? "quarantined"
+              : binding?.live
+                ? "active"
+                : "orphaned",
+          tabs: siteTabs.length,
+          verifiedTabs: siteTabs.filter((tab) => tab.id !== undefined && this.owns(id, tab.id))
+            .length,
+        };
+      }),
+    };
+  }
+
+  async reclaim(project: string, digest: string): Promise<void> {
+    await this.discover();
+    const matches = [...this.bindings.values()].filter(
+      (entry) =>
+        entry.identity.project === project && this.recovery.get(entry.identity.id) === digest,
+    );
+    const entry = matches.length === 1 ? matches[0] : undefined;
+    if (
+      !entry ||
+      entry.live ||
+      this.kept.has(entry.identity.id) ||
+      !this.members.has(entry.identity.id)
+    )
+      throw new Error("group_ownership_conflict");
+    await this.finish(entry, true);
+  }
+
+  orphan(id: string | undefined): void {
+    if (!id) return;
+    const binding = this.bindings.get(id);
+    if (!binding?.live) return;
+    binding.live = false;
+    this.orphaned.set(id, Date.now());
+    this.event(binding.identity, "orphaned");
+  }
+
+  private forget(tab: number): void {
+    let changed = false;
+    for (const [id, tabs] of this.members) {
+      if (!tabs.delete(tab)) continue;
+      changed = true;
+      this.recordedTabs.set(id, tabs.size);
+    }
+    if (changed)
+      void this.persistMembers()
+        .then(() => this.persist())
+        .catch(this.failed);
+  }
+
+  async ensure(project: string, recovery?: string, device?: string): Promise<void> {
     const current = this.creating.get(project);
     if (current) {
       await current;
       if (this.live(project)) return;
-      return this.ensure(project);
+      return this.ensure(project, recovery, device);
     }
-    const work = this.create(project);
+    const work = this.create(project, recovery, device);
     this.creating.set(project, work);
     try {
       await work;
@@ -166,7 +360,7 @@ export class Groups {
     }
   }
 
-  private async create(project: string, retain = true): Promise<void> {
+  private async create(project: string, recovery?: string, device?: string): Promise<void> {
     const chrome = this.browser;
     if (this.live(project)) return;
     if (
@@ -175,23 +369,30 @@ export class Groups {
       )
     )
       throw new Error("group_ownership_conflict");
-    for (const binding of [...this.bindings.values()]) {
-      if (binding.identity.project === project) await this.finish(binding, true);
-    }
+    if (
+      [...this.identities.values()].some(
+        (identity) => identity.project === project && !this.kept.has(identity.id),
+      )
+    )
+      throw new Error("group_ownership_conflict");
     if (this.identities.size >= this.limits.groupsLimit) throw new Error("group_capacity");
     const identity = {
       id: crypto.randomUUID().replaceAll("-", ""),
       project,
       createdAtMs: Date.now(),
+      ...(validDevice(device) ? { device } : {}),
     };
     this.identities.set(identity.id, identity);
+    if (recovery && /^[a-f0-9]{64}$/.test(recovery)) this.recovery.set(identity.id, recovery);
     // Persist before creating a browser resource, so a worker failure leaves recoverable authority.
     await this.persist();
-    const existing = this.groups.get(project);
+    this.members.set(identity.id, new Set());
+    await this.persistMembers();
+    const previousId = this.groups.get(project);
     const previous =
-      existing === undefined
+      previousId === undefined
         ? undefined
-        : await chrome.tabGroups.get(existing).catch(() => undefined);
+        : await chrome.tabGroups.get(previousId).catch(() => undefined);
     const tab = await chrome.tabs.create({
       url: `${chrome.runtime.getURL(PAGE)}#${identity.id}`,
       active: false,
@@ -209,14 +410,7 @@ export class Groups {
     this.groups.set(project, group);
     if (!previous)
       await chrome.tabGroups.update(group, { title: project, color: "cyan", collapsed: false });
-    if (!retain) await this.finish(binding, true);
-  }
-
-  async close(project: string, closeTabs: boolean): Promise<void> {
-    await this.creating.get(project)?.catch(() => undefined);
-    for (const binding of [...this.bindings.values()]) {
-      if (binding.identity.project === project) await this.finish(binding, closeTabs);
-    }
+    this.event(identity, "group_created");
   }
 
   async closeId(id: string, closeTabs: boolean): Promise<void> {
@@ -224,9 +418,14 @@ export class Groups {
     if (binding) await this.finish(binding, closeTabs);
   }
 
+  async closeLife(id: string, closeTabs: boolean): Promise<void> {
+    if (!this.kept.has(id)) await this.closeId(id, closeTabs);
+  }
+
   private finish(binding: Binding, closeTabs: boolean): Promise<void> {
     if (binding.finishing) return binding.finishing;
     binding.live = false;
+    this.event(binding.identity, "close_requested");
     binding.finishing = this.release(binding, closeTabs).finally(() => {
       delete binding.finishing;
     });
@@ -235,29 +434,48 @@ export class Groups {
 
   private async release(binding: Binding, closeTabs: boolean): Promise<void> {
     const chrome = this.browser;
-    const tabs = await chrome.tabs.query({ groupId: binding.group });
+    const identity = binding.identity.id;
+    const all = await chrome.tabs.query({});
+    const tabs = all.filter((tab) => tab.groupId === binding.group);
+    const members = this.members.get(identity);
     // Multiple control tabs mean conflicting/duplicated ownership. Keep the area intact.
+    const markers = tabs.filter((tab) => this.isControl(tab.pendingUrl ?? tab.url));
     if (
-      tabs.filter((tab) => {
-        const id = this.marker(tab.url ?? tab.pendingUrl);
-        return id !== undefined && this.identities.has(id);
-      }).length > 1
+      all.filter((tab) => this.marker(tab.pendingUrl ?? tab.url) === identity).length !== 1 ||
+      markers.length !== 1 ||
+      markers[0]?.id !== binding.anchor ||
+      this.marker(markers[0].pendingUrl ?? markers[0].url) !== identity
     ) {
-      this.conflicts.add(binding.identity.id);
+      this.conflicts.add(identity);
       throw new Error("group_ownership_conflict");
     }
-    this.conflicts.delete(binding.identity.id);
+    this.conflicts.delete(identity);
+    if (!closeTabs) {
+      this.kept.add(identity);
+      if (this.groups.get(binding.identity.project) === binding.group)
+        this.groups.delete(binding.identity.project);
+      await this.persist();
+      await chrome.tabGroups.update(binding.group, { title: `${binding.identity.project} (kept)` });
+      this.event(binding.identity, "kept");
+      return;
+    }
+    // The marker proves which area was restored, not which site tabs the owner added.
+    if (!members) throw new Error("group_ownership_conflict");
     for (const tab of tabs) {
       if (
         tab.id === undefined ||
-        tab.id === binding.anchor ||
+        !members.has(tab.id) ||
         this.isOwnerPage(tab.url ?? tab.pendingUrl)
       )
         continue;
       const current = await chrome.tabs.get(tab.id).catch(() => undefined);
-      if (current?.groupId !== binding.group) continue;
-      if (closeTabs) await chrome.tabs.remove(tab.id);
-      else await chrome.tabs.ungroup(tab.id);
+      if (
+        current?.groupId !== binding.group ||
+        !members.has(tab.id) ||
+        this.isOwnerPage(current.pendingUrl ?? current.url)
+      )
+        continue;
+      await chrome.tabs.remove(tab.id);
     }
     const anchor = await chrome.tabs.get(binding.anchor).catch(() => undefined);
     if (
@@ -276,70 +494,81 @@ export class Groups {
       )
         await chrome.tabs.remove(binding.anchor);
     }
-    // Any tab added after the closing snapshot belongs to the owner, not the retired life.
-    const remaining = await chrome.tabs.query({ groupId: binding.group });
-    for (const tab of remaining) {
-      if (tab.id === undefined) continue;
-      const current = await chrome.tabs.get(tab.id).catch(() => undefined);
-      if (current?.groupId === binding.group) await chrome.tabs.ungroup(tab.id);
-    }
     this.bindings.delete(binding.identity.id);
     this.anchors.delete(binding.identity.id);
     this.identities.delete(binding.identity.id);
+    this.kept.delete(identity);
+    this.recovery.delete(identity);
+    this.orphaned.delete(identity);
+    this.recordedTabs.delete(identity);
+    this.members.delete(identity);
     if (this.groups.get(binding.identity.project) === binding.group)
       this.groups.delete(binding.identity.project);
     await this.persist();
+    await this.persistMembers();
+    this.event(binding.identity, "closed");
   }
 
   removed(tab: number): void {
+    this.forget(tab);
     const binding = [...this.bindings.values()].find((entry) => entry.anchor === tab);
     if (!binding || binding.finishing) return;
+    if (this.kept.has(binding.identity.id)) return;
     this.stop(binding.identity.project, binding.identity.id);
     void this.finish(binding, true).catch(this.failed);
   }
 
   moved(tab: number, group: number): void {
+    for (const [id, members] of this.members) {
+      if (members.has(tab) && this.bindings.get(id)?.group !== group) {
+        this.forget(tab);
+        break;
+      }
+    }
     const binding = [...this.bindings.values()].find((entry) => entry.anchor === tab);
-    if (!binding || binding.group === group || binding.finishing) return;
+    if (
+      !binding ||
+      binding.group === group ||
+      binding.finishing ||
+      this.kept.has(binding.identity.id)
+    )
+      return;
     this.stop(binding.identity.project, binding.identity.id);
     void this.finish(binding, true).catch(this.failed);
   }
 
   navigated(tab: number, url: string): void {
     const binding = [...this.bindings.values()].find((entry) => entry.anchor === tab);
-    if (!binding || this.marker(url) === binding.identity.id || binding.finishing) return;
+    if (
+      !binding ||
+      this.marker(url) === binding.identity.id ||
+      binding.finishing ||
+      this.kept.has(binding.identity.id)
+    )
+      return;
     this.stop(binding.identity.project, binding.identity.id);
     void this.finish(binding, true).catch(this.failed);
   }
 
   async recover(): Promise<void> {
     await this.discover();
-    // A legacy mapping retained across worker suspension still proves this browser's ownership.
-    // Extension reload/update and whole-browser restart clear storage.session; a numeric ID
-    // recovered from elsewhere never authorizes cleanup.
-    // Mark then retire only idle legacy areas; an admitted claim serializes on the same promise.
-    const legacy = [...this.groups.keys()]
-      .filter(
-        (project) =>
-          /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,47}$/.test(project) &&
-          !this.creating.has(project) &&
-          ![...this.identities.values()].some((identity) => identity.project === project),
-      )
-      .slice(0, this.limits.groupsLimit);
-    for (const project of legacy) {
-      if (this.creating.has(project) || this.live(project)) continue;
-      const work = this.create(project, false);
-      this.creating.set(project, work);
-      try {
-        await work;
-      } finally {
-        if (this.creating.get(project) === work) this.creating.delete(project);
-      }
-    }
     const attempts = await Promise.allSettled(
       [...this.bindings.values()]
-        .filter((binding) => !binding.live)
-        .map((binding) => this.finish(binding, true)),
+        .filter((binding) => {
+          const id = binding.identity.id;
+          const since = this.orphaned.get(id);
+          return (
+            !binding.live &&
+            this.members.has(id) &&
+            !this.kept.has(id) &&
+            since !== undefined &&
+            Date.now() - since >= this.limits.orphanGraceMs
+          );
+        })
+        .map((binding) => {
+          if (!binding.finishing) this.event(binding.identity, "orphaned");
+          return this.finish(binding, true);
+        }),
     );
     // Chrome can restore a closed window later. A temporarily missing marker grants no browser
     // authority, but does not erase the bounded recovery record or make us forget its group.

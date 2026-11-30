@@ -37,6 +37,39 @@ impl BrowserUseClient {
         })
     }
 
+    pub async fn ownership(
+        &self,
+        cancellation: CancellationToken,
+    ) -> Result<nddev_browseruse_contract::GroupInventory, Error> {
+        match self
+            .exchange(Request::Ownership, Duration::from_secs(20), cancellation)
+            .await?
+        {
+            Reply::Ownership(value) => Ok(value),
+            _ => Err(Error::InvalidResponse),
+        }
+    }
+
+    pub async fn reclaim(
+        &self,
+        session: &OwnedSession,
+        cancellation: CancellationToken,
+    ) -> Result<(), Error> {
+        match self
+            .exchange(
+                Request::Reclaim {
+                    session: session.clone(),
+                },
+                Duration::from_secs(20),
+                cancellation,
+            )
+            .await?
+        {
+            Reply::Closed => Ok(()),
+            _ => Err(Error::InvalidResponse),
+        }
+    }
+
     async fn exchange(
         &self,
         request: Request,

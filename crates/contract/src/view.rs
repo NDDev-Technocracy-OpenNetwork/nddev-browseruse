@@ -28,6 +28,13 @@ pub struct Status {
     /// Fixed privacy-safe failure class when `executor_ready` is false; never a path or stderr.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub executor_error: Option<String>,
+    /// CLI projection; the legacy socket status reply omits these additive fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_control: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_groups: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orphan_cleanup: Option<bool>,
 }
 
 pub use crate::Build;
@@ -44,6 +51,12 @@ pub struct Capabilities {
     pub recording_leases: bool,
     pub group_control: bool,
     pub terminal_groups: bool,
+    #[serde(default)]
+    pub durable_ownership: bool,
+    #[serde(default)]
+    pub orphan_cleanup: bool,
+    #[serde(default)]
+    pub extension: String,
     pub idle_timeout_ms: u64,
     pub max_sessions: usize,
     pub max_tabs: usize,
@@ -120,6 +133,9 @@ mod tests {
             compatible: None,
             executor_ready: None,
             executor_error: None,
+            group_control: None,
+            terminal_groups: None,
+            orphan_cleanup: None,
         };
         let encoded = serde_json::to_value(&healthy).unwrap();
         assert!(encoded.get("executor_ready").is_none());

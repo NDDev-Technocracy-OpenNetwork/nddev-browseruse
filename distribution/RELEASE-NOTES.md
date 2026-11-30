@@ -9,8 +9,11 @@ Install the Bun version pinned by the packet separately and register the matchin
 before loading the extension. Finish active sessions before changing native registration.
 Loading the extension and store submission remain owner actions. Chrome updates the existing
 listing; Edge's future assigned ID and real Edge acceptance remain required. Physical Android
-and NDS adoption are tracked separately. Old unmarked groups require an explicit owner handoff.
-Retirement dissolves the owned group before removing its service tab, so closing the window's
-last agent tab also removes Chrome's saved group. Ownership is rechecked before closing that tab.
+and NDS adoption are tracked separately. Old unmarked groups require explicit owner review.
+
+The ownership inventory distinguishes active, idle, closing, kept, orphaned and quarantined
+groups. Drained close and orphan cleanup close only verified browseruse tabs. A restored group
+whose individual tabs cannot be verified stays visible as quarantined. Kept groups are marked
+and excluded from orphan cleanup. The CLI and extension badge warn at the configured threshold.
 
 [Installation](https://github.com/NDDev-Technocracy-OpenNetwork/nddev-browseruse/blob/{{source}}/docs/desktop.md) · [Privacy](https://github.com/NDDev-Technocracy-OpenNetwork/nddev-browseruse/blob/{{source}}/docs/privacy.md) · [Channel follow-up](https://github.com/NDDev-Technocracy-OpenNetwork/nddev-browseruse/issues/18)

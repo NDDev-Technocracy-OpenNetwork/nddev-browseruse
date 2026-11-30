@@ -138,7 +138,9 @@ type HostRequest =
     }
   | { type: "open"; id: number; group: string; url: string }
   | { type: "close"; id: number; group: string; tab: number }
-  | { type: "claim"; id: number; group: string }
+  | { type: "claim"; id: number; group: string; recovery?: string; device?: string }
+  | { type: "ownership"; id: number }
+  | { type: "reclaim"; id: number; group: string; recovery: string }
   | {
       type: "release";
       id: number;
@@ -285,6 +287,11 @@ async function load(): Promise<void> {
     },
     () => report("browser.group.cleanup", "cleanup_failed"),
     chrome,
+    (identity, event) => {
+      if (observation === "full") {
+        send({ type: "ownership_event", project: identity.project, group: identity.id, event });
+      }
+    },
   );
   await managedGroups.load();
   setTimeout(() => {
@@ -326,7 +333,9 @@ async function badge(): Promise<void> {
         ? ["OFF", colors.neutral]
         : !port
           ? ["…", colors.warning]
-          : [tabs > 0 ? String(tabs) : "", colors.accent];
+          : managedGroups?.pressured()
+            ? ["!", colors.warning]
+            : [tabs > 0 ? String(tabs) : "", colors.accent];
   await chrome.action.setBadgeBackgroundColor({ color }).catch(() => undefined);
   await chrome.action.setBadgeText({ text });
 }
@@ -466,7 +475,8 @@ function connect(): void {
     policyGeneration++;
     enabled = false;
     observation = "off";
-    void detachAll(true)
+    for (const life of lives.values()) managedGroups.orphan(life.owner);
+    void detachAll()
       .then(badge)
       .catch(() => report("browser.group.cleanup", "cleanup_failed"))
       .finally(() => setTimeout(connect, retry));
@@ -485,6 +495,7 @@ function connect(): void {
     // The host may send a message larger than Chrome passes in parts this worker joins.
     parts: true,
     terminalGroups: true,
+    durableOwnership: true,
     observation,
     private: privateSites,
   });
@@ -768,10 +779,23 @@ function holding(group: string): Set<Life> {
 async function dispatch(message: Answered): Promise<unknown> {
   // Releasing stays possible while the owner's switch is off, so the host can finish closing, and
   // so does removing the browser's copy of an agent download the host already kept.
-  if (!enabled && message.type !== "release" && message.type !== "forget") {
+  if (
+    !enabled &&
+    message.type !== "release" &&
+    message.type !== "forget" &&
+    message.type !== "ownership"
+  ) {
     throw new Refusal("permission_required");
   }
   switch (message.type) {
+    case "ownership":
+      return managedGroups.inventory();
+    case "reclaim":
+      await managedGroups.reclaim(message.group, message.recovery).catch(() => {
+        throw new Refusal("target_closed");
+      });
+      await saveGroups();
+      return {};
     case "cdp": {
       // The command belongs to exactly the attachment it found: after every wait and right before
       // every command or record, that attachment must still hold the tab. A later life's
@@ -866,7 +890,21 @@ async function dispatch(message: Answered): Promise<unknown> {
     }
     case "close": {
       const held = usable(message.tab);
-      if (!held || held.life.group !== message.group) throw new Refusal("target_closed");
+      if (
+        !held ||
+        held.life.group !== message.group ||
+        !managedGroups.owns(held.life.owner, message.tab)
+      )
+        throw new Refusal("target_closed");
+      const current = await chrome.tabs.get(message.tab).catch(() => undefined);
+      if (
+        !current ||
+        usable(message.tab) !== held ||
+        groupKey(current.groupId) !== message.group ||
+        !managedGroups.owns(held.life.owner, message.tab) ||
+        managedGroups.isOwnerPage(current.pendingUrl ?? current.url)
+      )
+        throw new Refusal("target_closed");
       await chrome.tabs.remove(message.tab);
       return {};
     }
@@ -895,7 +933,7 @@ async function dispatch(message: Answered): Promise<unknown> {
           : { group: message.group, open: true, close: false, work: new Set() };
         lives.set(message.group, life);
       }
-      await admitted(life, managedGroups.ensure(message.group));
+      await admitted(life, managedGroups.ensure(message.group, message.recovery, message.device));
       const owner = managedGroups.live(message.group)?.id;
       if (!life.open) {
         if (owner) await managedGroups.closeId(owner, true);
@@ -931,7 +969,7 @@ async function dispatch(message: Answered): Promise<unknown> {
       }
       if (message.terminate) {
         if (!message.close) throw new Refusal("invalid_request");
-        await managedGroups.close(message.group, true);
+        if (life?.owner) await managedGroups.closeLife(life.owner, true);
         for (const [tab, attachment] of [...attached]) {
           if (ending.has(attachment.life)) await relinquish(tab, attachment, !attachment.revoked);
         }
@@ -945,7 +983,7 @@ async function dispatch(message: Answered): Promise<unknown> {
       }
       if (failures.length > 0) throw failures[0];
       if (message.close || message.handoff) {
-        await managedGroups.close(message.group, message.close);
+        if (life?.owner) await managedGroups.closeLife(life.owner, message.close);
         await saveGroups();
       }
       return message.terminate ? { released: true, terminated: true } : { released: true };
@@ -1034,6 +1072,8 @@ async function own<T>(tab: number, work: () => Promise<T>): Promise<T> {
 // when that life's release closes its tabs.
 async function opened(life: Life, url: string): Promise<unknown> {
   if (managedGroups.isOwnerPage(url)) throw new Refusal("invalid_request");
+  const owner = life.owner;
+  if (!owner) throw new Refusal("target_closed");
   // A tab of an agent area that exists opens in that area's window, so it never shows up in the
   // window the owner works in on its way there.
   const area = groups.get(life.group);
@@ -1049,11 +1089,22 @@ async function opened(life: Life, url: string): Promise<unknown> {
   try {
     return await own(id, async () => {
       if (!life.open) throw new Refusal("target_closed");
+      await managedGroups.remember(owner, id).catch(() => {
+        throw new Refusal("capacity");
+      });
       await join(id, life.group);
       return { tab: id, target: await attach(id, life) };
     });
   } catch (error) {
-    if (!life.open && life.close && !attached.has(id)) await chrome.tabs.remove(id).catch(() => {});
+    if (((!life.open && life.close) || !managedGroups.owns(owner, id)) && !attached.has(id)) {
+      const current = await chrome.tabs.get(id).catch(() => undefined);
+      if (
+        current &&
+        (current.groupId < 0 || groupKey(current.groupId) === life.group) &&
+        !managedGroups.isOwnerPage(current.pendingUrl ?? current.url)
+      )
+        await chrome.tabs.remove(id).catch(() => {});
+    }
     throw error;
   }
 }
@@ -1144,8 +1195,18 @@ function relinquish(tab: number, attachment: Attachment, close: boolean): Promis
       // its tab never acts, and a tab the owner took back meanwhile is detached, never closed.
       if (attachment.ended) return;
       if (attached.get(tab) !== attachment) throw new Refusal("target_closed");
-      if (close && !attachment.revoked) await chrome.tabs.remove(tab);
-      else await chrome.debugger.detach({ tabId: tab });
+      if (close && !attachment.revoked && managedGroups.owns(attachment.life.owner, tab)) {
+        const current = await chrome.tabs.get(tab).catch(() => undefined);
+        if (
+          current &&
+          !attachment.revoked &&
+          managedGroups.owns(attachment.life.owner, tab) &&
+          groupKey(current.groupId) === attachment.life.group &&
+          !managedGroups.isOwnerPage(current.pendingUrl ?? current.url)
+        )
+          await chrome.tabs.remove(tab);
+        else await chrome.debugger.detach({ tabId: tab });
+      } else await chrome.debugger.detach({ tabId: tab });
     } catch (error) {
       if (!attachment.ended) throw error;
     }
@@ -1237,14 +1298,14 @@ async function detachAll(closeTabs = false): Promise<void> {
     life.close = closeTabs;
   }
   if (closeTabs) {
-    // Host loss ends the authority itself. Closing known owned tabs interrupts outstanding CDP
-    // work before the drain; a dead host cannot recover those tasks by adopting their old group.
-    await Promise.all([...ending].map((life) => managedGroups.close(life.group, true)));
-    await Promise.all(
-      [...attached]
-        .filter(([, held]) => ending.has(held.life))
-        .map(([tab, held]) => relinquish(tab, held, !held.revoked).catch(() => undefined)),
+    // Disabling control closes verified tabs before draining their CDP work.
+    const attempts = await Promise.allSettled(
+      [...ending].flatMap((life) =>
+        life.owner ? [managedGroups.closeLife(life.owner, true)] : [],
+      ),
     );
+    if (attempts.some((attempt) => attempt.status === "rejected"))
+      report("browser.group.cleanup", "cleanup_failed");
     await saveGroups();
   }
   await Promise.all([...ending].map(drained));
@@ -1700,7 +1761,8 @@ chrome.tabs.onCreated.addListener((tab) => {
 // whether or not Chrome grouped the new tab itself.
 chrome.webNavigation.onCreatedNavigationTarget.addListener((details) => {
   const life = usable(details.sourceTabId)?.life;
-  if (!life) return;
+  if (!life?.owner || !managedGroups.owns(life.owner, details.sourceTabId)) return;
+  const owner = life.owner;
   const id = details.tabId;
   spawned(life.group, details.sourceTabId, id, details.url);
   sweep(life);
@@ -1711,6 +1773,18 @@ chrome.webNavigation.onCreatedNavigationTarget.addListener((details) => {
       if (!life.open) return;
       if (!tab) {
         if (port) send({ type: "adoption", tab: id, failure: "tab" });
+        return;
+      }
+      try {
+        await managedGroups.remember(owner, id);
+      } catch {
+        const current = await chrome.tabs.get(id).catch(() => undefined);
+        if (
+          current &&
+          (current.groupId < 0 || groupKey(current.groupId) === life.group) &&
+          !managedGroups.isOwnerPage(current.pendingUrl ?? current.url)
+        )
+          await chrome.tabs.remove(id).catch(() => undefined);
         return;
       }
       if (

@@ -9,6 +9,83 @@ use std::{
 };
 
 impl Host {
+    pub(super) fn ownership_event(&self, message: &Value) {
+        let (Some(project), Some(group), Some(event)) = (
+            message["project"].as_str(),
+            message["group"].as_str(),
+            message["event"].as_str(),
+        ) else {
+            return;
+        };
+        if !crate::protocol::valid_project(project)
+            || group.len() != 32
+            || !group.bytes().all(|byte| byte.is_ascii_hexdigit())
+            || !matches!(
+                event,
+                "group_created"
+                    | "tab_created"
+                    | "orphaned"
+                    | "quarantined"
+                    | "close_requested"
+                    | "closed"
+                    | "kept"
+                    | "idle_timeout"
+                    | "executor_lost"
+                    | "executor_refreshed"
+            )
+        {
+            return;
+        }
+        let Some(epoch) = self.config.diagnostics.content_epoch() else {
+            return;
+        };
+        let mut state = self.state();
+        if state.observation != Observation::Full || !self.config.diagnostics.accepts_content(epoch)
+        {
+            return;
+        }
+        let record = json!({"type":"lifecycle","event":event,"group":group,
+            "atMs":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default().as_millis() as u64});
+        if state.sessions.get(project).is_some_and(|session| {
+            session.owner_group.as_deref() == Some(group)
+                || (session.owner_group.is_none() && event == "group_created")
+        }) {
+            Self::journal(
+                &mut state,
+                &self.config.activity,
+                project,
+                &[record],
+                &self.config.diagnostics,
+            );
+            return;
+        }
+        let mut writer = crate::activity::Writer::new(
+            &self.config.activity.join(project),
+            &format!("000000000000-ownership-{group}.jsonl"),
+        );
+        writer.scope(epoch.value());
+        writer.ingest(&record, Instant::now());
+        writer.flush();
+    }
+
+    pub(super) fn session_ownership_event(
+        &self,
+        project: &str,
+        life: &Arc<SessionLife>,
+        event: &str,
+    ) {
+        let group = self
+            .state()
+            .sessions
+            .get(project)
+            .filter(|session| Arc::ptr_eq(&session.life, life))
+            .and_then(|session| session.owner_group.clone());
+        if let Some(group) = group {
+            self.ownership_event(&json!({"project":project,"group":group,"event":event}));
+        }
+    }
+
     /// Only an acknowledged begin allocates a reservation. A late renew after stop or expiry
     /// cannot recreate it, and every reservation belongs to this exact connected client/life.
     pub(super) fn video_lease(

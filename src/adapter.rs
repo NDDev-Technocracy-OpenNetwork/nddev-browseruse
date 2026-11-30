@@ -18,6 +18,19 @@ impl BrowserUseClient {
     pub fn for_current_user() -> Result<Self, Error> {
         Self::new(runtime::control_socket(&runtime::directory()?)?)
     }
+    pub async fn ownership(
+        &self,
+        cancellation: CancellationToken,
+    ) -> Result<nddev_browseruse_contract::GroupInventory, Error> {
+        self.inner.ownership(cancellation).await
+    }
+    pub async fn reclaim(
+        &self,
+        session: &OwnedSession,
+        cancellation: CancellationToken,
+    ) -> Result<(), Error> {
+        self.inner.reclaim(session, cancellation).await
+    }
 }
 impl BrowserUse for BrowserUseClient {
     async fn capabilities(
