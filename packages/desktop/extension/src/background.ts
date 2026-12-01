@@ -38,7 +38,8 @@ const GROUPS = "groups";
 // The owner's private sites: agents still work there, but the journal keeps no content of them.
 const PRIVATE = "private";
 
-const RELOADED_FOR = "reloadedFor";
+const LEGACY_RELOAD_RECEIPT = "reloadedFor";
+let reloading: chrome.runtime.Port | undefined;
 const OWNER = "owner:";
 const PIN = "nds-pin";
 // Installed in every agent tab: remembers the element of the last right-click, for pinning.
@@ -529,6 +530,7 @@ function connect(): void {
     void aboutReply?.();
     // The host owned every session; without it no agent may keep control.
     port = undefined;
+    reloading = undefined;
     batches = false;
     batch = [];
     batchBytes = 0;
@@ -566,21 +568,34 @@ function connect(): void {
   void badge();
 }
 
-// The host found newer files for this unpacked build on disk. One attempt per
-// version, recorded in local storage because a reload clears session storage.
+// Check the actual unpacked files. A receipt written before reload can outlive
+// its connection and suppress a reload the replacement connection still needs.
 async function reloadFor(version: string, connection: chrome.runtime.Port): Promise<void> {
+  if (port !== connection || reloading === connection) return;
+  reloading = connection;
   try {
-    const stored = await chrome.storage.local.get(RELOADED_FOR);
-    if (port !== connection) return;
-    if (stored[RELOADED_FOR] !== version) {
-      await chrome.storage.local.set({ [RELOADED_FOR]: version });
-      if (port === connection) chrome.runtime.reload();
-      return;
+    const response = await fetch(chrome.runtime.getURL("manifest.json"), { cache: "no-store" });
+    const manifest: { version?: unknown } = await response.json();
+    if (
+      port === connection &&
+      response.ok &&
+      manifest.version === version &&
+      chrome.runtime.getManifest().version !== version
+    ) {
+      // A rollback may load an older worker that still reads this key.
+      await chrome.storage.local.remove(LEGACY_RELOAD_RECEIPT);
+      if (port === connection) {
+        chrome.runtime.reload();
+        return;
+      }
     }
   } catch {
-    // The host can admit sessions again when this connection is staying up.
+    // Release the host's admission gate when this connection is staying up.
   }
-  if (port === connection) send({ type: "reloadSkipped", version });
+  if (port === connection) {
+    reloading = undefined;
+    send({ type: "reloadSkipped", version });
+  }
 }
 
 async function handle(message: Answered): Promise<void> {
