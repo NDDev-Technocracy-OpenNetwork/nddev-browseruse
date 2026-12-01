@@ -193,6 +193,129 @@ async fn an_incumbent_worker_reloads_under_the_admission_gate() {
     assert!(matches!(host.create_owned("late"), Err(Refusal::Busy)));
 }
 
+async fn assert_handoff_admission(host: &Host, pending: bool) {
+    match host.create_owned("admission-probe") {
+        Err(Refusal::Busy) if pending => {}
+        Ok(session) if !pending => assert!(matches!(
+            host.handle(Request::CloseOwned {
+                session,
+                close_tabs: false,
+            })
+            .await,
+            Reply::Closed
+        )),
+        _ => panic!("admission did not match pending reload: {pending}"),
+    }
+}
+
+async fn generated_reload_request(
+    host: &Arc<Host>,
+    queue: &mut mpsc::Receiver<Vec<u8>>,
+    worker: &str,
+    target: &str,
+    hello: bool,
+    reload: bool,
+) {
+    if hello {
+        host.on_extension(json!({
+            "type": "hello", "enabled": true, "version": worker, "contract": CONTRACT,
+        }));
+        assert_eq!(message(queue).await["type"], "features");
+    } else {
+        let Reply::Updated {
+            reload: queued,
+            restart: false,
+        } = host.handle(Request::Update).await
+        else {
+            panic!("unexpected update reply");
+        };
+        assert_eq!(queued, reload);
+    }
+    if reload {
+        assert_eq!(
+            message(queue).await,
+            json!({"type": "reload", "version": target})
+        );
+    }
+    assert!(queue.try_recv().is_err(), "unexpected extra native frame");
+}
+
+#[tokio::test]
+async fn generated_native_handoffs_gate_admission_only_while_the_reload_is_live() {
+    for (worker, target) in [("0.2.14", "0.2.15"), ("0.2.15", "0.2.14")] {
+        for hello in [false, true] {
+            for owns_session in [false, true] {
+                for terminal in ["skipped", "consumed", "lost"] {
+                    let (mut host, mut queue, root) = fixture();
+                    let manifest = root.path().join("manifest.json");
+                    std::fs::write(&manifest, json!({"version": worker}).to_string()).unwrap();
+                    Arc::get_mut(&mut host).unwrap().installed = Some(manifest.clone());
+                    generated_reload_request(&host, &mut queue, worker, target, true, false).await;
+                    assert_handoff_admission(&host, false).await;
+                    let owned = owns_session.then(|| host.create_owned("work").unwrap());
+
+                    std::fs::write(&manifest, json!({"version": target}).to_string()).unwrap();
+                    generated_reload_request(
+                        &host,
+                        &mut queue,
+                        worker,
+                        target,
+                        hello,
+                        owned.is_none(),
+                    )
+                    .await;
+                    assert_handoff_admission(&host, owned.is_none()).await;
+                    if let Some(session) = owned {
+                        assert_eq!(host.state().sessions.len(), 1);
+                        assert!(matches!(
+                            host.handle(Request::CloseOwned {
+                                session,
+                                close_tabs: false
+                            })
+                            .await,
+                            Reply::Closed
+                        ));
+                        assert_handoff_admission(&host, false).await;
+                        generated_reload_request(&host, &mut queue, worker, target, hello, true)
+                            .await;
+                    }
+                    assert_handoff_admission(&host, true).await;
+                    generated_reload_request(&host, &mut queue, worker, target, !hello, false)
+                        .await;
+                    host.on_extension(json!({"type":"reloadSkipped", "version":worker}));
+                    assert_handoff_admission(&host, true).await;
+
+                    if terminal == "skipped" {
+                        host.on_extension(json!({"type":"reloadSkipped", "version":target}));
+                        assert_handoff_admission(&host, false).await;
+                    } else {
+                        drop(host);
+                        let (mut replacement, mut queue, _replacement_root) = fixture();
+                        Arc::get_mut(&mut replacement).unwrap().installed = Some(manifest);
+                        let settled = terminal == "consumed";
+                        let loaded = if settled { target } else { worker };
+                        generated_reload_request(
+                            &replacement,
+                            &mut queue,
+                            loaded,
+                            target,
+                            true,
+                            !settled,
+                        )
+                        .await;
+                        assert_handoff_admission(&replacement, !settled).await;
+                        if !settled {
+                            replacement
+                                .on_extension(json!({"type":"reloadSkipped", "version":target}));
+                            assert_handoff_admission(&replacement, false).await;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn opened_client(host: &Host, handle: &OwnedSession, id: u64) -> mpsc::Receiver<String> {
     let (send, receive) = mpsc::channel(16);
     let mut state = host.state();
