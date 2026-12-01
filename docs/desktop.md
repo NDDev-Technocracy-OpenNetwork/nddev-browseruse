@@ -153,9 +153,17 @@ The public skill is included under
 `skills/nddev-browseruse`; registration does not change global skills.
 
 The native host can register one browser through `nddev-browseruse install`.
-Loading the unpacked candidate and uploading a store ZIP are the owner's steps.
-The Chrome Web Store build uses the same source with the development key omitted.
-Edge's assigned store ID must also be admitted and tested before its release.
+For unpacked builds, use **Load unpacked** once per browser profile, selecting a fixed,
+real extension directory. Chrome reloads the directory it recorded at installation.
+A package installer can stage and publish the complete new extension at that path,
+register the matching native packet, then run `nddev-browseruse --local update`
+after active sessions have closed. If Chrome is closed, the new host takes over when
+it next connects. An existing versioned load needs a one-time switch to the fixed
+directory. Keep Chrome's Developer mode enabled for the unpacked build.
+
+Uploading a store ZIP remains an owner step. The Chrome Web Store build uses the same
+source with the development key omitted. Edge's assigned store ID must also be admitted
+and tested before its release.
 
 ## Versions
 
