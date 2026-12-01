@@ -932,18 +932,23 @@ test("an unmarked legacy-looking group appears for owner review without being ad
       const group = await chrome.tabs.group({ tabIds: [tab.id] });
       await chrome.tabGroups.update(group, { color: "cyan", title: "figma32" });
     }, owner.url());
-    expect((await cli("session", "list")).body).toContainEqual({
+    const review = {
       project: "figma32",
       tabs: 1,
       executor: false,
       ownership: "owner_unknown",
       notice: "Owner unknown; for the owner to review.",
-    });
+    };
+    expect((await cli("session", "list")).body).toContainEqual(review);
     await opened("figma32");
     const pages = await run("figma32", "return context.pages().length");
     expect(pages.body.value).toBe("0");
-    expect((await cli("session", "close", "figma32")).code).toBe(0);
+    expect(await cli("session", "close", "figma32")).toEqual({
+      code: 0,
+      body: { closed: "figma32" },
+    });
     expect(owner.isClosed()).toBe(false);
+    expect((await cli("session", "list")).body).toContainEqual(review);
   } finally {
     await cli("session", "close", "figma32");
     await inspector.close();

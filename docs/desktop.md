@@ -43,9 +43,12 @@ Recovery uses a bounded local registry together with a unique service tab, inclu
 browser group IDs change. Conflicting or duplicated markers preserve the browser area and refuse
 replacement until ownership is unambiguous. Groups left by older builds without a marker cannot
 be identified safely after extension reload/update or a whole-browser restart clears their old
-session-storage mapping; a title alone never authorizes deletion. `session list` flags unmarked
-groups matching the old blue-green group convention as possible legacy groups for owner review.
-The label can also be an ordinary owner group; no automatic action follows.
+session-storage mapping; a title alone never authorizes deletion. An acknowledged close can
+leave an unverified tab with the same group title. After close, use `session list` to find
+`owner_unknown` or quarantined entries and the notice “Owner unknown; for the owner to review.”
+`session ownership` shows the ownership inventory and its verified tab counts. An unmarked group
+matching the old blue-green group convention can also be an ordinary owner group. Leave its
+pages in place for the owner to review.
 
 Retirement ungroups its verified service tab before deleting it, so the last agent group of a
 window does not remain as a saved group. Chrome's independent saving/sync behavior also depends
