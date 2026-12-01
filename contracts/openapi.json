@@ -200,6 +200,10 @@
           "max_execution_ms"
         ],
         "properties": {
+          "atomic_handoff": {
+            "type": "boolean",
+            "description": "Reload or restart excludes concurrent session admission."
+          },
           "browser_ready": {
             "type": "boolean"
           },

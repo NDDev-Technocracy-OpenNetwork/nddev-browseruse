@@ -123,6 +123,66 @@ async fn discovery_reports_this_hosts_loaded_contract_without_creating_browser_w
     assert!(queue.try_recv().is_err());
 }
 
+#[tokio::test]
+async fn reload_and_session_admission_cannot_overlap() {
+    let (mut host, mut queue, root) = fixture();
+    let manifest = root.path().join("manifest.json");
+    std::fs::write(&manifest, br#"{"version":"0.0.2"}"#).unwrap();
+    Arc::get_mut(&mut host).unwrap().installed = Some(manifest);
+    let mut hello = json!({
+        "type": "hello", "enabled": true, "version": "0.0.1", "contract": CONTRACT
+    });
+    host.on_extension(hello.clone());
+    assert_eq!(message(&mut queue).await["type"], "features");
+    assert!(
+        queue.try_recv().is_err(),
+        "a legacy worker cannot settle a reload"
+    );
+
+    let owned = host.create_owned("work").unwrap();
+    hello["reloadAcknowledgement"] = true.into();
+    host.on_extension(hello);
+    assert_eq!(message(&mut queue).await["type"], "features");
+    assert!(
+        queue.try_recv().is_err(),
+        "hello queued reload with a live session"
+    );
+    assert!(matches!(
+        host.handle(Request::Update).await,
+        Reply::Updated {
+            reload: false,
+            restart: false
+        }
+    ));
+    assert!(
+        queue.try_recv().is_err(),
+        "update queued reload with a live session"
+    );
+
+    assert!(matches!(
+        host.handle(Request::CloseOwned {
+            session: owned,
+            close_tabs: false
+        })
+        .await,
+        Reply::Closed
+    ));
+    assert!(matches!(
+        host.handle(Request::Update).await,
+        Reply::Updated {
+            reload: true,
+            restart: false
+        }
+    ));
+    assert_eq!(
+        message(&mut queue).await,
+        json!({"type":"reload", "version":"0.0.2"})
+    );
+    assert!(matches!(host.create_owned("late"), Err(Refusal::Busy)));
+    host.on_extension(json!({"type":"reloadSkipped", "version":"0.0.2"}));
+    assert!(host.create_owned("late").is_ok());
+}
+
 fn opened_client(host: &Host, handle: &OwnedSession, id: u64) -> mpsc::Receiver<String> {
     let (send, receive) = mpsc::channel(16);
     let mut state = host.state();

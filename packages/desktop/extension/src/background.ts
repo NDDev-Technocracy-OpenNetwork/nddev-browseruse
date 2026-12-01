@@ -506,7 +506,7 @@ function connect(): void {
     if (port !== next) return;
     const message = received.type === "part" ? join(received) : received;
     if (!message) return;
-    if (message.type === "reload") void reloadFor(message.version);
+    if (message.type === "reload") void reloadFor(message.version, next);
     else if (message.type === "recorded") recorded.get(message.request)?.(message);
     else if (message.type === "grouped") grouped.get(message.request)?.(message);
     else if (message.type === "journaled") journaled.get(message.request)?.(message.lines);
@@ -559,6 +559,7 @@ function connect(): void {
     parts: true,
     terminalGroups: true,
     durableOwnership: true,
+    reloadAcknowledgement: true,
     observation,
     private: privateSites,
   });
@@ -568,11 +569,19 @@ function connect(): void {
 
 // The host found newer files for this unpacked build on disk. One attempt per
 // version, recorded in local storage because a reload clears session storage.
-async function reloadFor(version: string): Promise<void> {
-  const stored = await chrome.storage.local.get(RELOADED_FOR);
-  if (stored[RELOADED_FOR] === version) return;
-  await chrome.storage.local.set({ [RELOADED_FOR]: version });
-  chrome.runtime.reload();
+async function reloadFor(version: string, connection: chrome.runtime.Port): Promise<void> {
+  try {
+    const stored = await chrome.storage.local.get(RELOADED_FOR);
+    if (port !== connection) return;
+    if (stored[RELOADED_FOR] !== version) {
+      await chrome.storage.local.set({ [RELOADED_FOR]: version });
+      if (port === connection) chrome.runtime.reload();
+      return;
+    }
+  } catch {
+    // The host can admit sessions again when this connection is staying up.
+  }
+  if (port === connection) send({ type: "reloadSkipped", version });
 }
 
 async function handle(message: Answered): Promise<void> {

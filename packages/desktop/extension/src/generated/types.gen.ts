@@ -64,6 +64,10 @@ export type Build = {
  * Discovery is a separate operation so an older client receives the unchanged Status shape.
  */
 export type Capabilities = {
+    /**
+     * Reload or restart excludes concurrent session admission.
+     */
+    atomic_handoff?: boolean;
     browser_ready: boolean;
     cancellation: boolean;
     drained_close: boolean;

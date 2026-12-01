@@ -179,6 +179,8 @@ struct State {
     browser: String,
     user_agent: String,
     sessions: HashMap<String, Session>,
+    handoff: Option<Handoff>,
+    reload_acknowledgement: bool,
     tabs: HashMap<i64, Tab>,
     /// The connected extension names agent downloads' files (see [`downloads`]).
     downloads: bool,
@@ -193,6 +195,11 @@ struct State {
     private_sites: Vec<String>,
     /// Child CDP sessions (frames, workers) and the agent tab that owns them.
     children: HashMap<String, i64>,
+}
+
+enum Handoff {
+    Reload(String),
+    Restart,
 }
 
 struct Session {
@@ -909,6 +916,8 @@ impl Host {
                 state.contract = message["contract"].as_u64();
                 state.downloads = message["downloads"].as_bool() == Some(true);
                 state.parts = message["parts"].as_bool() == Some(true);
+                state.reload_acknowledgement =
+                    message["reloadAcknowledgement"].as_bool() == Some(true);
                 state.terminal_groups = message["terminalGroups"].as_bool() == Some(true);
                 state.durable_ownership = message["durableOwnership"].as_bool() == Some(true);
                 let profile = if state.contract == Some(CONTRACT) {
@@ -949,7 +958,16 @@ impl Host {
                 if first {
                     tracing::info!(event.name = "browser.host.started", outcome = "ready");
                 }
-                self.update();
+                let installed = self.installed.as_deref().and_then(installed_version);
+                self.reload(&mut self.state(), installed);
+            }
+            Some("reloadSkipped") => {
+                let mut state = self.state();
+                if let Some(Handoff::Reload(version)) = &state.handoff
+                    && message["version"].as_str() == Some(version.as_str())
+                {
+                    state.handoff = None;
+                }
             }
             Some("private") => self.set_private(observation::sites(&message["sites"])),
             // The popup names the host's build.
@@ -1062,14 +1080,20 @@ impl Host {
     }
 
     /// Asks an unpacked extension to reload when its installed files are newer.
-    fn update(&self) -> bool {
-        let installed = self.installed.as_deref().and_then(installed_version);
-        let Some(version) = reload_target(&self.state().extension, installed) else {
+    fn reload(&self, state: &mut State, installed: Option<String>) -> bool {
+        // A legacy worker cannot release the admission gate if it skips a reload.
+        if !state.reload_acknowledgement || state.handoff.is_some() || !state.sessions.is_empty() {
+            return false;
+        }
+        let Some(version) = reload_target(&state.extension, installed) else {
             return false;
         };
         let body = serde_json::to_vec(&json!({ "type": "reload", "version": version }))
             .unwrap_or_default();
         let sent = frame(&body).is_some_and(|framed| self.outbound.try_send(framed).is_ok());
+        if sent {
+            state.handoff = Some(Handoff::Reload(version));
+        }
         tracing::info!(
             event.name = "browser.extension.reload",
             outcome = if sent { "pending" } else { "error" }
@@ -1580,12 +1604,11 @@ impl Host {
         };
         if let Some(class) = failure {
             tracing::warn!(event.name = "browser.control.reply", outcome = "error", error.type = class);
-            return;
+        } else {
+            // On macOS the client cannot read buffered reply bytes after its peer has closed.
+            let mut rest = [0u8; 1];
+            let _ = tokio::time::timeout(CONTROL_IO, reader.read(&mut rest)).await;
         }
-        // The client closes once it has read the reply. Closing first would race it: on macOS
-        // the agent client cannot read buffered reply bytes after its peer has closed.
-        let mut rest = [0u8; 1];
-        let _ = tokio::time::timeout(CONTROL_IO, reader.read(&mut rest)).await;
         // The client has the answer that the host restarts; only now does it end.
         if restarting {
             tracing::info!(event.name = "browser.host.restart", outcome = "pending");
@@ -1608,6 +1631,7 @@ impl Host {
                     },
                     browser_ready: Self::ready(&state).is_ok() && runtime_ready,
                     owned_sessions: true,
+                    atomic_handoff: true,
                     cancellation: true,
                     drained_close: true,
                     recording_leases: true,
@@ -1651,19 +1675,20 @@ impl Host {
                 }))
             }
             Request::Update => {
-                if !self.state().connected {
+                let installed = self.installed.as_deref().and_then(installed_version);
+                let replaced = self.binary.as_ref().is_some_and(Binary::replaced)
+                    || self.host_config_replaced();
+                let mut state = self.state();
+                if !state.connected {
                     return Reply::Refused {
                         refusal: Refusal::ExtensionUnavailable,
                     };
                 }
-                let reload = self.update();
-                let config_replaced = self.host_config_replaced();
-                // A reloading extension starts the installed host anyway. Otherwise a replaced
-                // binary or valid host configuration takes over once no session needs this host:
-                // it ends after this reply.
-                let restart = !reload
-                    && (self.binary.as_ref().is_some_and(Binary::replaced) || config_replaced)
-                    && self.state().sessions.is_empty();
+                let reload = self.reload(&mut state, installed);
+                let restart = replaced && state.handoff.is_none() && state.sessions.is_empty();
+                if restart {
+                    state.handoff = Some(Handoff::Restart);
+                }
                 Ok(Reply::Updated { reload, restart })
             }
             Request::Open { project } => self.open(&project).await.map(Reply::Session),
@@ -1819,6 +1844,9 @@ impl Host {
     }
 
     fn ready(state: &State) -> Result<(), Refusal> {
+        if state.handoff.is_some() {
+            return Err(Refusal::Busy);
+        }
         if !state.connected || state.contract != Some(CONTRACT) {
             return Err(Refusal::ExtensionUnavailable);
         }
