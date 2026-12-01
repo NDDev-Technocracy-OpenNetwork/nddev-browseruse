@@ -129,19 +129,10 @@ async fn reload_and_session_admission_cannot_overlap() {
     let manifest = root.path().join("manifest.json");
     std::fs::write(&manifest, br#"{"version":"0.0.2"}"#).unwrap();
     Arc::get_mut(&mut host).unwrap().installed = Some(manifest);
-    let mut hello = json!({
-        "type": "hello", "enabled": true, "version": "0.0.1", "contract": CONTRACT
-    });
-    host.on_extension(hello.clone());
-    assert_eq!(message(&mut queue).await["type"], "features");
-    assert!(
-        queue.try_recv().is_err(),
-        "a legacy worker cannot settle a reload"
-    );
-
     let owned = host.create_owned("work").unwrap();
-    hello["reloadAcknowledgement"] = true.into();
-    host.on_extension(hello);
+    host.on_extension(json!({
+        "type": "hello", "enabled": true, "version": "0.0.1", "contract": CONTRACT
+    }));
     assert_eq!(message(&mut queue).await["type"], "features");
     assert!(
         queue.try_recv().is_err(),
@@ -181,6 +172,25 @@ async fn reload_and_session_admission_cannot_overlap() {
     assert!(matches!(host.create_owned("late"), Err(Refusal::Busy)));
     host.on_extension(json!({"type":"reloadSkipped", "version":"0.0.2"}));
     assert!(host.create_owned("late").is_ok());
+}
+
+#[tokio::test]
+async fn an_incumbent_worker_reloads_under_the_admission_gate() {
+    let (mut host, mut queue, root) = fixture();
+    let manifest = root.path().join("manifest.json");
+    std::fs::write(&manifest, br#"{"version":"0.2.15"}"#).unwrap();
+    Arc::get_mut(&mut host).unwrap().installed = Some(manifest);
+
+    host.on_extension(json!({
+        "type": "hello", "enabled": true, "version": "0.2.14", "contract": CONTRACT
+    }));
+
+    assert_eq!(message(&mut queue).await["type"], "features");
+    assert_eq!(
+        message(&mut queue).await,
+        json!({"type":"reload", "version":"0.2.15"})
+    );
+    assert!(matches!(host.create_owned("late"), Err(Refusal::Busy)));
 }
 
 fn opened_client(host: &Host, handle: &OwnedSession, id: u64) -> mpsc::Receiver<String> {

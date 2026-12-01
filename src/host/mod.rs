@@ -180,7 +180,6 @@ struct State {
     user_agent: String,
     sessions: HashMap<String, Session>,
     handoff: Option<Handoff>,
-    reload_acknowledgement: bool,
     tabs: HashMap<i64, Tab>,
     /// The connected extension names agent downloads' files (see [`downloads`]).
     downloads: bool,
@@ -916,8 +915,6 @@ impl Host {
                 state.contract = message["contract"].as_u64();
                 state.downloads = message["downloads"].as_bool() == Some(true);
                 state.parts = message["parts"].as_bool() == Some(true);
-                state.reload_acknowledgement =
-                    message["reloadAcknowledgement"].as_bool() == Some(true);
                 state.terminal_groups = message["terminalGroups"].as_bool() == Some(true);
                 state.durable_ownership = message["durableOwnership"].as_bool() == Some(true);
                 let profile = if state.contract == Some(CONTRACT) {
@@ -1081,8 +1078,7 @@ impl Host {
 
     /// Asks an unpacked extension to reload when its installed files are newer.
     fn reload(&self, state: &mut State, installed: Option<String>) -> bool {
-        // A legacy worker cannot release the admission gate if it skips a reload.
-        if !state.reload_acknowledgement || state.handoff.is_some() || !state.sessions.is_empty() {
+        if state.handoff.is_some() || !state.sessions.is_empty() {
             return false;
         }
         let Some(version) = reload_target(&state.extension, installed) else {

@@ -552,14 +552,13 @@ function connect(): void {
     // The host admits only this contract: every cdp and close request names its group.
     contract: CONTRACT,
     userAgent: navigator.userAgent,
-    enabled,
+    enabled: false,
     // The host takes agent downloads' files from this worker (see `downloads` below).
     downloads: chrome.downloads !== undefined,
     // The host may send a message larger than Chrome passes in parts this worker joins.
     parts: true,
     terminalGroups: true,
     durableOwnership: true,
-    reloadAcknowledgement: true,
     observation,
     private: privateSites,
   });
@@ -1681,6 +1680,9 @@ chrome.tabGroups.onRemoved.addListener((group) => {
 // Compare numeric release versions; prereleases and unknown builds require an update.
 function compatibleHost(version: string): boolean {
   if (!/^\d+\.\d+\.\d+$/.test(version)) return false;
+  // An unpacked worker can receive a reload before a replacement host answers "about".
+  const manifest = chrome.runtime.getManifest();
+  if (manifest.key && manifest.version !== version) return false;
   const actual = version.split(".").map(Number);
   const minimum = config.minimumHost.split(".").map(Number);
   for (let index = 0; index < 3; index++) {

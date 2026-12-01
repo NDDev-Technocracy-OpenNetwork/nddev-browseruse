@@ -83,6 +83,7 @@ class Browser {
   // and install events the worker listens to.
   stored: Record<string, unknown> = { consentRevision: 1 };
   hostVersion = "0.2.7";
+  manifest: { version: string; key?: string } = { version: "0.0.4" };
   controlStartsBlank = false;
   storageHeld: ReturnType<typeof deferred> | undefined;
   readonly startup = new Event();
@@ -183,7 +184,7 @@ class Browser {
       runtime: {
         id: "worker",
         getURL: (path: string) => `chrome-extension://worker/${path}`,
-        getManifest: () => ({ version: "0.0.4" }),
+        getManifest: () => this.manifest,
         reload: () => {},
         connectNative: () => ({
           postMessage: (message: Message) => {
@@ -1852,6 +1853,25 @@ test("an older host stays paused even after consent until a compatible build ans
     (message) => message.type === "control" || message.type === "observation",
   );
   expect(messages.map((message) => message.type)).toEqual(["observation", "control"]);
+});
+
+test("an unpacked worker leaves admission off on the first legacy rollback connection", async () => {
+  const browser = new Browser({}, []);
+  browser.hostVersion = "0.2.14";
+  browser.manifest = { version: "0.2.15", key: "unpacked" };
+  browser.stored = { consentRevision: 1, enabled: true, observation: "standard" };
+  await boot(browser);
+
+  expect(browser.posted.find((message) => message.type === "hello")).toMatchObject({
+    enabled: false,
+  });
+  expect(await popup(browser, { type: "get" })).toMatchObject({
+    enabled: false,
+    hostUpdateRequired: true,
+  });
+  expect(browser.posted.some((message) => message.type === "control" && message.enabled)).toBe(
+    false,
+  );
 });
 
 test("popup requests share a bounded budget and replies release it", async () => {
