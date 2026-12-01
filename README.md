@@ -45,6 +45,6 @@ identity, storage and synchronization. The standalone executable composes the sa
 Android support connects through the owner's ADB server; it does not install a
 mobile browser extension. Credential custody and cloud relay are not implemented.
 
-Build and acceptance instructions are in [desktop.md](docs/desktop.md).
+See the [desktop guide](docs/desktop.md) for build and acceptance instructions.
 The project uses Apache-2.0 for its original code and retains MIT adaptations;
 see [LICENSE](LICENSE), [NOTICE](NOTICE) and [provenance](docs/provenance.md).
