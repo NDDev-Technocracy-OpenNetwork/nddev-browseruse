@@ -3843,18 +3843,25 @@ test.skipIf(windows)("without the host the popup links to its setup", async () =
     });
     expect(await popup.locator("#setup").isVisible()).toBe(true);
     expect(await popup.evaluate(() => document.body.scrollHeight)).toBeLessThanOrEqual(600);
+    const copy = popup.locator(".consent-copy");
+    // Exercise overflow even when the platform's font fits the default copy.
+    const hasOverflow = await copy.evaluate((element) => {
+      element.style.fontSize = "200%";
+      return element.scrollHeight > element.clientHeight;
+    });
+    expect(hasOverflow).toBe(true);
     const controls = await popup.locator("#consent [data-consent-profile], #consent-privacy").all();
     expect(controls).toHaveLength(4);
     for (const control of controls) {
       const box = await control.boundingBox();
       expect(box && box.y + box.height).toBeLessThanOrEqual(600);
     }
-    await popup.locator(".consent-copy").focus();
-    await popup.keyboard.press("End");
-    await popup.waitForFunction(() => {
-      const copy = document.querySelector<HTMLElement>(".consent-copy");
-      return Boolean(copy && copy.scrollTop > 0);
-    });
+    await copy.focus();
+    expect(await copy.evaluate((element) => element === document.activeElement)).toBe(true);
+    await popup.keyboard.press("ArrowDown");
+    await popup.waitForFunction(
+      () => (document.querySelector(".consent-copy")?.scrollTop ?? 0) > 0,
+    );
   } finally {
     await fresh.close();
   }
