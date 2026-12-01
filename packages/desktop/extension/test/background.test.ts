@@ -83,8 +83,13 @@ class Browser {
   // and install events the worker listens to.
   stored: Record<string, unknown> = { consentRevision: 1 };
   hostVersion = "0.2.7";
+  manifest: { version: string; key?: string } = { version: "0.0.4" };
   controlStartsBlank = false;
   storageHeld: ReturnType<typeof deferred> | undefined;
+  reloadStorageHeld: ReturnType<typeof deferred> | undefined;
+  reloadStorageOperations = 0;
+  reloadStorageSettlements = 0;
+  reloads = 0;
   readonly startup = new Event();
   readonly installed = new Event();
   // The window of each tab group, and every tab the worker created with the window it named.
@@ -166,6 +171,19 @@ class Browser {
           },
           set: async (values: Record<string, unknown>) => {
             Object.assign(this.stored, values);
+            if ("reloadedFor" in values) {
+              this.reloadStorageOperations++;
+              await this.reloadStorageHeld?.promise;
+              this.reloadStorageSettlements++;
+            }
+          },
+          remove: async (key: string) => {
+            delete this.stored[key];
+            if (key === "reloadedFor") {
+              this.reloadStorageOperations++;
+              await this.reloadStorageHeld?.promise;
+              this.reloadStorageSettlements++;
+            }
           },
         },
         session: {
@@ -183,8 +201,10 @@ class Browser {
       runtime: {
         id: "worker",
         getURL: (path: string) => `chrome-extension://worker/${path}`,
-        getManifest: () => ({ version: "0.0.4" }),
-        reload: () => {},
+        getManifest: () => this.manifest,
+        reload: () => {
+          this.reloads++;
+        },
         connectNative: () => ({
           postMessage: (message: Message) => {
             this.posted.push(message);
@@ -1853,6 +1873,136 @@ test("an older host stays paused even after consent until a compatible build ans
   );
   expect(messages.map((message) => message.type)).toEqual(["observation", "control"]);
 });
+
+test("an unpacked worker leaves admission off on the first legacy rollback connection", async () => {
+  const browser = new Browser({}, []);
+  browser.hostVersion = "0.2.14";
+  browser.manifest = { version: "0.2.15", key: "unpacked" };
+  browser.stored = { consentRevision: 1, enabled: true, observation: "standard" };
+  await boot(browser);
+
+  expect(browser.posted.find((message) => message.type === "hello")).toMatchObject({
+    enabled: false,
+  });
+  expect(await popup(browser, { type: "get" })).toMatchObject({
+    enabled: false,
+    hostUpdateRequired: true,
+  });
+  expect(browser.posted.some((message) => message.type === "control" && message.enabled)).toBe(
+    false,
+  );
+});
+
+test("a disconnected rollback request cannot suppress reload on its replacement port", async () => {
+  const browser = new Browser({}, []);
+  browser.hostVersion = "0.2.14";
+  browser.manifest = { version: "0.2.15", key: "unpacked" };
+  browser.stored = { consentRevision: 1, enabled: true, reloadedFor: "0.2.15" };
+  const held = deferred();
+  browser.reloadStorageHeld = held;
+  const fetch = globalThis.fetch;
+  globalThis.fetch = Object.assign(
+    (input: RequestInfo | URL, options?: RequestInit) =>
+      String(input) === "chrome-extension://worker/manifest.json"
+        ? Promise.resolve(Response.json({ version: "0.2.14" }))
+        : fetch(input, options),
+    { preconnect: fetch.preconnect },
+  );
+
+  try {
+    await boot(browser);
+    browser.port.onMessage.fire({ type: "reload", version: "0.2.14" });
+    await until(() => browser.reloadStorageOperations === 1);
+    browser.port.onDisconnect.fire();
+    await expect
+      .poll(() => browser.posted.filter((message) => message.type === "hello").length, {
+        timeout: 4000,
+      })
+      .toBe(2);
+    expect(browser.reloads).toBe(0);
+    browser.port.onMessage.fire({ type: "reload", version: "0.2.14" });
+    held.resolve();
+
+    await expect.poll(() => browser.reloads).toBe(1);
+    expect(browser.stored.reloadedFor).toBeUndefined();
+    expect(browser.posted.some((message) => message.type === "reloadSkipped")).toBe(false);
+  } finally {
+    held.resolve();
+    globalThis.fetch = fetch;
+  }
+});
+
+test("generated pin and disconnect orders leave only the current reload eligible", async () => {
+  const fetch = globalThis.fetch;
+  const settlementOrders = [
+    ["old", "replacement"],
+    ["replacement", "old"],
+  ] as const;
+  try {
+    for (const target of ["0.2.14", "0.2.16"]) {
+      for (const order of settlementOrders) {
+        const trace = `${target}: ${order.join(" then ")}`;
+        const browser = new Browser({}, []);
+        browser.hostVersion = target;
+        browser.manifest = { version: "0.2.15", key: "unpacked" };
+        browser.stored = { consentRevision: 1, enabled: true, reloadedFor: target };
+        const gates = { old: deferred(), replacement: deferred() };
+        let published = browser.manifest.version;
+        globalThis.fetch = Object.assign(
+          (input: RequestInfo | URL, options?: RequestInit) =>
+            String(input) === "chrome-extension://worker/manifest.json"
+              ? Promise.resolve(Response.json({ version: published }))
+              : fetch(input, options),
+          { preconnect: fetch.preconnect },
+        );
+
+        try {
+          await boot(browser);
+          const reload = () => browser.port.onMessage.fire({ type: "reload", version: target });
+          reload();
+          await until(() => browser.posted.some((message) => message.type === "reloadSkipped"));
+          expect(browser.reloads, trace).toBe(0);
+          expect(browser.reloadStorageOperations, trace).toBe(0);
+
+          published = target;
+          browser.reloadStorageHeld = gates.old;
+          reload();
+          await until(() => browser.reloadStorageOperations === 1);
+          expect(browser.stored.reloadedFor, trace).toBeUndefined();
+          expect(browser.reloads, trace).toBe(0);
+
+          browser.port.onDisconnect.fire();
+          await expect
+            .poll(() => browser.posted.filter((message) => message.type === "hello").length, {
+              timeout: 4000,
+            })
+            .toBe(2);
+          browser.reloadStorageHeld = gates.replacement;
+          reload();
+          await until(() => browser.reloadStorageOperations === 2);
+          expect(browser.reloads, trace).toBe(0);
+
+          let expected = 0;
+          let settlements = 0;
+          for (const step of order) {
+            gates[step].resolve();
+            settlements++;
+            await until(() => browser.reloadStorageSettlements === settlements);
+            await Promise.resolve();
+            if (step === "replacement") expected = 1;
+            expect(browser.reloads, trace).toBe(expected);
+            expect(browser.stored.reloadedFor, trace).toBeUndefined();
+          }
+        } finally {
+          gates.old.resolve();
+          gates.replacement.resolve();
+        }
+      }
+    }
+  } finally {
+    globalThis.fetch = fetch;
+  }
+}, 20_000);
 
 test("popup requests share a bounded budget and replies release it", async () => {
   const { browser, send } = await worker({ p: P }, [[1, P]]);

@@ -46,6 +46,9 @@ pub struct Capabilities {
     pub host: Build,
     pub browser_ready: bool,
     pub owned_sessions: bool,
+    /// Reload or restart excludes concurrent session admission.
+    #[serde(default)]
+    pub atomic_handoff: bool,
     pub cancellation: bool,
     pub drained_close: bool,
     pub recording_leases: bool,
