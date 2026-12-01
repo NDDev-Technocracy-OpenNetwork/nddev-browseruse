@@ -327,6 +327,72 @@ fn an_admitted_host_serves_owner_only_sockets_until_its_port_closes() {
     assert!(!present(&control) && !present(&cdp));
 }
 
+#[cfg(unix)]
+#[test]
+fn empty_default_keeps_the_local_browser_with_one_configured_remote() {
+    let local = Fixture::new();
+    let peer = Fixture::new();
+    let mut hosts = Vec::new();
+    for (fixture, browser) in [(&local, "Chrome/131.0.0.0"), (&peer, "Chrome/132.0.0.0")] {
+        fixture.install();
+        let mut host = fixture.command(&[UNPACKED]).spawn().unwrap();
+        let agent = format!("Mozilla/5.0 {browser} Safari/537.36");
+        let hello = serde_json::to_vec(&serde_json::json!({
+            "type": "hello", "contract": 2, "enabled": true, "userAgent": agent,
+        }))
+        .unwrap();
+        let input = host.stdin.as_mut().unwrap();
+        input
+            .write_all(&(hello.len() as u32).to_ne_bytes())
+            .unwrap();
+        input.write_all(&hello).unwrap();
+        let output = host.stdout.as_mut().unwrap();
+        let mut size = [0; 4];
+        output.read_exact(&mut size).unwrap();
+        let mut frame = vec![0; u32::from_ne_bytes(size) as usize];
+        output.read_exact(&mut frame).unwrap();
+        let message: serde_json::Value = serde_json::from_slice(&frame).unwrap();
+        assert_eq!(message["type"], "features");
+        hosts.push(host);
+    }
+
+    std::fs::write(
+        local.config().join("devices.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": 1,
+            "devices": {
+                "pc": { "command": [
+                    "/usr/bin/env",
+                    format!("XDG_CONFIG_HOME={}", peer.root.path().join("config").display()),
+                    format!("XDG_STATE_HOME={}", peer.root.path().join("state").display()),
+                    HOST,
+                ] },
+            },
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let browser = |arguments: &[&str]| {
+        let result = local.command(arguments).output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stdout)
+        );
+        let status: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        status["browser"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(browser(&["status"]), "Chrome/131.0.0.0");
+    assert_eq!(browser(&["--local", "status"]), "Chrome/131.0.0.0");
+    assert_eq!(browser(&["--device", "pc", "status"]), "Chrome/132.0.0.0");
+
+    for mut host in hosts {
+        drop(host.stdin.take());
+        assert!(wait(&mut host, Duration::from_secs(5)).success());
+    }
+}
+
 #[test]
 fn an_oversized_native_message_leaves_two_sessions_and_the_port_available() {
     use nddev_browseruse::{BrowserUse, BrowserUseClient, CancellationToken};
