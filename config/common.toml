@@ -71,6 +71,7 @@ frameTargets = 32
 
 [native]
 runtimeDirectory = ""
+# An empty default keeps the local browser even when the device catalog has one remote.
 defaultDevice = ""
 defaultPhone = ""
 executionTimeoutMs = 10000
