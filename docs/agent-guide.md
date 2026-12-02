@@ -32,6 +32,8 @@ nddev-browseruse session close docs         # also closes the session's tabs
   Keep the file private and out of Git. `nddev-browseruse session reclaim < browser-owner.json`
   drains the exact live generation or closes its verified orphaned tabs after host loss.
   A project name, group title, or public group ID is not proof for orphan close.
+  `cleanup_unconfirmed` means the browser did not confirm that this generation's verified
+  tabs were closed. Keep the recovery file for a retry using the same generation.
 - Drained close and idle expiry close verified agent tabs without moving or closing owner tabs
   placed in their group. Following host loss, verified abandoned groups get a recovery grace
   period (10 seconds by default) before automatic cleanup. With `--keep-tabs`, the control page

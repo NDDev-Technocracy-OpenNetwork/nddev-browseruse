@@ -93,7 +93,14 @@ async fn message(queue: &mut mpsc::Receiver<Vec<u8>>) -> Value {
 
 fn answer(host: &Arc<Host>, request: &Value) {
     let result = if request["type"] == "release" {
-        json!({ "released": true })
+        let mut released = json!({ "released": true });
+        if let Some(recovery) = request.get("recovery") {
+            released["recovery"] = recovery.clone();
+        }
+        if request["terminate"] == true {
+            released["terminated"] = json!(true);
+        }
+        released
     } else {
         json!({ "tabs": [] })
     };
@@ -1379,9 +1386,12 @@ async fn terminal_proof_ends_only_its_generation_and_preserves_unknown_action_ou
     };
     let release = message(&mut queue).await;
     assert_eq!(release["terminate"], true);
-    // A legacy acknowledgement cannot prove that outstanding browser work has ended.
-    answer(&host, &release);
-    assert_eq!(close.await.unwrap(), Err(Refusal::ExtensionUnavailable));
+    // A terminal acknowledgement for a different generation cannot end this one's work.
+    host.on_extension(json!({
+        "type": "result", "id": release["id"],
+        "result": { "released": true, "terminated": true, "recovery": "other" },
+    }));
+    assert_eq!(close.await.unwrap(), Err(Refusal::CleanupUnconfirmed));
     assert!(
         host.pending()
             .contains_key(&request["id"].as_u64().unwrap())
@@ -1393,7 +1403,7 @@ async fn terminal_proof_ends_only_its_generation_and_preserves_unknown_action_ou
         tokio::spawn(async move { host.close("project", true).await })
     };
     let release = message(&mut queue).await;
-    host.on_extension(json!({"type": "result", "id": release["id"], "result": {"released": true, "terminated": true}}));
+    answer(&host, &release);
     assert_eq!(close.await.unwrap(), Ok(()));
     assert_eq!(action.await.unwrap(), Err(Refusal::TargetClosed));
     assert_eq!(*life.pending.borrow(), 0);
