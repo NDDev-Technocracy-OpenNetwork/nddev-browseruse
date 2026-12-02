@@ -13,7 +13,7 @@ import type {
   OwnerRecent,
   OwnerRecording,
 } from "./generated/types.gen.js";
-import { Groups } from "./groups.js";
+import { CleanupUnconfirmed, Groups } from "./groups.js";
 import { type FrameTree, Restore, restricted } from "./restore.js";
 
 // Bind callbacks and delayed reconnects to the platform context that created this worker.
@@ -147,6 +147,7 @@ type HostRequest =
       id: number;
       group: string;
       close: boolean;
+      recovery?: string;
       handoff?: boolean;
       terminate?: boolean;
     }
@@ -191,6 +192,7 @@ let managedGroups: Groups;
 // life before it awaits anything and then waits for that work before it detaches.
 type Life = {
   group: string;
+  recovery?: string;
   owner?: string;
   open: boolean;
   close: boolean;
@@ -523,7 +525,7 @@ function connect(): void {
       hostContract = message.contract;
       hostReady = false;
       void applyPolicy();
-    } else void handle(message);
+    } else void handle(message, next);
   });
   next.onDisconnect.addListener(() => {
     if (port !== next) return;
@@ -598,14 +600,16 @@ async function reloadFor(version: string, connection: chrome.runtime.Port): Prom
   }
 }
 
-async function handle(message: Answered): Promise<void> {
+async function handle(message: Answered, connection: chrome.runtime.Port): Promise<void> {
   retry = 1000;
+  // Request IDs belong to one native connection, including replies after browser work settles.
+  const answer = (reply: object) => port !== connection || send(reply);
   try {
-    if (send({ type: "result", id: message.id, result: await dispatch(message) })) return;
+    if (answer({ type: "result", id: message.id, result: await dispatch(message) })) return;
   } catch (error) {
     const refusal = error instanceof Refusal;
     if (
-      send({
+      answer({
         type: "result",
         id: message.id,
         error: {
@@ -616,7 +620,7 @@ async function handle(message: Answered): Promise<void> {
     )
       return;
   }
-  send({
+  answer({
     type: "result",
     id: message.id,
     error: { code: "capacity", message: "Native result exceeds the size limit" },
@@ -792,11 +796,13 @@ async function dispatch(message: Answered): Promise<unknown> {
     case "ownership":
       return managedGroups.inventory(message.ownerReview);
     case "reclaim":
-      await managedGroups.reclaim(message.group, message.recovery).catch(() => {
-        throw new Refusal("target_closed");
+      await managedGroups.reclaim(message.group, message.recovery).catch((error: unknown) => {
+        throw new Refusal(
+          error instanceof CleanupUnconfirmed ? "cleanup_unconfirmed" : "target_closed",
+        );
       });
       await saveGroups();
-      return {};
+      return { recovery: message.recovery };
     case "cdp": {
       // The command belongs to exactly the attachment it found: after every wait and right before
       // every command or record, that attachment must still hold the tab. A later life's
@@ -955,9 +961,16 @@ async function dispatch(message: Answered): Promise<unknown> {
         const current = lives.get(message.group);
         life = current?.open
           ? current
-          : { group: message.group, open: true, close: false, work: new Set() };
+          : {
+              group: message.group,
+              ...(message.recovery === undefined ? {} : { recovery: message.recovery }),
+              open: true,
+              close: false,
+              work: new Set(),
+            };
         lives.set(message.group, life);
       }
+      if (life.recovery !== message.recovery) throw new Refusal("busy");
       await admitted(life, managedGroups.ensure(message.group, message.recovery, message.device));
       const owner = managedGroups.live(message.group)?.id;
       if (!life.open) {
@@ -985,16 +998,30 @@ async function dispatch(message: Answered): Promise<unknown> {
       // host keeps closing. A tab the owner took back is detached, never closed.
       // The lives to end are fixed here: the current one and any earlier one still holding a tab.
       // A life a later claim starts is not among them.
+      const recovery = message.close ? message.recovery : undefined;
       const ending = holding(message.group);
-      const life = lives.get(message.group);
+      for (const old of ending) {
+        if (recovery !== undefined && old.recovery !== recovery) ending.delete(old);
+      }
+      const current = lives.get(message.group);
+      const life = recovery === undefined || current?.recovery === recovery ? current : undefined;
       if (life) {
         life.open = false;
         life.close = message.close;
         ending.add(life);
       }
+      const closeGroup = async () => {
+        if (recovery !== undefined) {
+          await managedGroups.closeGeneration(message.group, recovery).catch(() => {
+            throw new Refusal("cleanup_unconfirmed");
+          });
+        } else if (life?.owner) {
+          await managedGroups.closeLife(life.owner, message.close);
+        }
+      };
       if (message.terminate) {
         if (!message.close) throw new Refusal("invalid_request");
-        if (life?.owner) await managedGroups.closeLife(life.owner, true);
+        await closeGroup();
         for (const [tab, attachment] of [...attached]) {
           if (ending.has(attachment.life)) await relinquish(tab, attachment, !attachment.revoked);
         }
@@ -1008,10 +1035,14 @@ async function dispatch(message: Answered): Promise<unknown> {
       }
       if (failures.length > 0) throw failures[0];
       if (message.close || message.handoff) {
-        if (life?.owner) await managedGroups.closeLife(life.owner, message.close);
+        if (!message.terminate) await closeGroup();
         await saveGroups();
       }
-      return message.terminate ? { released: true, terminated: true } : { released: true };
+      return {
+        released: true,
+        ...(message.terminate ? { terminated: true } : {}),
+        ...(recovery === undefined ? {} : { recovery }),
+      };
     }
     case "tabs": {
       const result = [];

@@ -4,6 +4,7 @@ const STORAGE = "ownedGroups";
 // The v0.2.12 membership mixed creation proof with inferred popup ownership.
 const MEMBERS = "createdGroupMembers";
 const ANCHORS = "createdGroupAnchors";
+const CLOSED = "closedGroupGenerations";
 const PAGE = "group.html";
 const validDevice = (value: unknown): value is string =>
   typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(value);
@@ -25,6 +26,8 @@ type OwnershipEvent =
   | "closed"
   | "kept";
 
+export class CleanupUnconfirmed extends Error {}
+
 /** The marker locates the group. Only this browser session's creation records grant authority. */
 export class Groups {
   private readonly conflicts = new Set<string>();
@@ -34,6 +37,7 @@ export class Groups {
   private readonly members = new Map<string, Set<number>>();
   private readonly kept = new Set<string>();
   private readonly recovery = new Map<string, string>();
+  private readonly closed = new Map<string, string>();
   private readonly orphaned = new Map<string, number>();
   private readonly recordedTabs = new Map<string, number>();
   private readonly pendingTabs = new Map<string, number>();
@@ -95,6 +99,7 @@ export class Groups {
       this.browser.storage.session.set({
         [MEMBERS]: Object.fromEntries([...this.members].map(([id, tabs]) => [id, [...tabs]])),
         [ANCHORS]: Object.fromEntries(this.anchors),
+        [CLOSED]: Object.fromEntries(this.closed),
       }),
     );
     this.saving = write.catch(() => undefined);
@@ -169,7 +174,14 @@ export class Groups {
         }
       }
     }
-    const proof = await chrome.storage.session.get([MEMBERS, ANCHORS]);
+    const proof = await chrome.storage.session.get([MEMBERS, ANCHORS, CLOSED]);
+    const closed: unknown = proof[CLOSED];
+    if (typeof closed === "object" && closed !== null) {
+      for (const [digest, project] of Object.entries(closed).slice(-this.limits.groupsLimit)) {
+        if (/^[a-f0-9]{64}$/.test(digest) && validProject(project))
+          this.closed.set(digest, project);
+      }
+    }
     const membership: unknown = proof[MEMBERS];
     if (typeof membership === "object" && membership !== null) {
       for (const [id, tabs] of Object.entries(membership)) {
@@ -378,7 +390,7 @@ export class Groups {
     };
   }
 
-  async reclaim(project: string, digest: string): Promise<void> {
+  private async recoveryBinding(project: string, digest: string): Promise<Binding | undefined> {
     await this.discover();
     const matches = [...this.bindings.values()].filter(
       (entry) =>
@@ -387,11 +399,28 @@ export class Groups {
     const entry = matches.length === 1 ? matches[0] : undefined;
     if (
       !entry ||
-      entry.live ||
       this.kept.has(entry.identity.id) ||
       !this.provesAnchor(entry.identity.id, entry.anchor)
     )
-      throw new Error("group_ownership_conflict");
+      return undefined;
+    return entry;
+  }
+
+  async reclaim(project: string, digest: string): Promise<void> {
+    if (this.closed.get(digest) === project) return;
+    const entry = await this.recoveryBinding(project, digest);
+    if (this.closed.get(digest) === project) return;
+    if (!entry || entry.live) throw new Error("group_ownership_conflict");
+    await this.finish(entry, true).catch(() => {
+      throw new CleanupUnconfirmed();
+    });
+  }
+
+  async closeGeneration(project: string, digest: string): Promise<void> {
+    if (this.closed.get(digest) === project) return;
+    const entry = await this.recoveryBinding(project, digest);
+    if (this.closed.get(digest) === project) return;
+    if (!entry) throw new CleanupUnconfirmed();
     await this.finish(entry, true);
   }
 
@@ -546,6 +575,16 @@ export class Groups {
         continue;
       await chrome.tabs.remove(tab.id);
     }
+    const remaining = await chrome.tabs.query({ groupId: binding.group });
+    if (
+      remaining.some(
+        (tab) =>
+          tab.id !== undefined &&
+          members.has(tab.id) &&
+          !this.isOwnerPage(tab.pendingUrl ?? tab.url),
+      )
+    )
+      throw new CleanupUnconfirmed();
     const anchor = await chrome.tabs.get(binding.anchor).catch(() => undefined);
     if (
       anchor?.groupId === binding.group &&
@@ -567,14 +606,23 @@ export class Groups {
     this.anchors.delete(binding.identity.id);
     this.identities.delete(binding.identity.id);
     this.kept.delete(identity);
+    // Replayed acknowledgements identify the completed generation without acting on a new group.
+    const digest = this.recovery.get(identity);
+    if (digest !== undefined) {
+      this.closed.set(digest, binding.identity.project);
+      for (const oldest of this.closed.keys()) {
+        if (this.closed.size <= this.limits.groupsLimit) break;
+        this.closed.delete(oldest);
+      }
+    }
     this.recovery.delete(identity);
     this.orphaned.delete(identity);
     this.recordedTabs.delete(identity);
     this.members.delete(identity);
     if (this.groups.get(binding.identity.project) === binding.group)
       this.groups.delete(binding.identity.project);
-    await this.persist();
     await this.persistMembers();
+    await this.persist();
     this.event(binding.identity, "closed");
   }
 

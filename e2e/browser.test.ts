@@ -3731,12 +3731,141 @@ test("exact-generation reclaim after executor loss preserves a foreign tab in th
     expect(await reclaim(stdin)).toBe(0);
     expect(owned?.isClosed()).toBe(true);
     expect(owner.isClosed()).toBe(false);
+    expect((await cli("session", "ownership")).body.owner_review).toContainEqual({
+      project,
+      tabs: 1,
+    });
+    await opened(project);
+    expect(await reclaim(stdin)).toBe(0);
+    expect((await cli("session", "list")).body).toContainEqual(
+      expect.objectContaining({ project, executor: true }),
+    );
   } finally {
     await cli("session", "close", project);
     await inspector.close();
     await owner.close();
   }
 }, 60_000);
+
+type PausedRemoval = {
+  attempted: boolean;
+  resume: () => void;
+  restore: () => void;
+};
+
+test.skipIf(windows)(
+  "an unconfirmed exact close remains recoverable after the native host reconnects",
+  async () => {
+    const project = "reconnect-close";
+    const created = await cli("session", "new", project, "--recoverable");
+    expect(created.code).toBe(0);
+    const worker = observer.serviceWorkers().find((each) => each.url().includes(extensionId));
+    if (!worker) throw new Error("browser extension worker is unavailable");
+    const ownedUrl = `${origin}/?reconnect-close`;
+    const owner = await observer.newPage();
+    await owner.goto(`${origin}/?reconnect-owner`);
+    let interrupted: Promise<Result> | undefined;
+    const reclaim = async () => {
+      const child = Bun.spawn([binary, "session", "reclaim"], {
+        env,
+        stdin: Buffer.from(JSON.stringify(created.body)),
+        stdout: "pipe",
+        stderr: "ignore",
+      });
+      const body = JSON.parse(await new Response(child.stdout).text()) as Record<string, unknown>;
+      return { code: await child.exited, body };
+    };
+    try {
+      const opened = await run(
+        project,
+        `const page = await context.newPage(); await page.goto(${JSON.stringify(ownedUrl)}); return "ready"`,
+      );
+      expect(opened.body.value).toBe("ready");
+      await worker.evaluate(
+        async ({ ownedUrl, ownerUrl }) => {
+          const [agent] = await chrome.tabs.query({ url: ownedUrl });
+          const [foreign] = await chrome.tabs.query({ url: ownerUrl });
+          if (agent?.id === undefined || agent.groupId < 0 || foreign?.id === undefined)
+            throw new Error("missing test tabs");
+          await chrome.tabs.group({ tabIds: [foreign.id], groupId: agent.groupId });
+          const remove = chrome.tabs.remove;
+          const paused = Promise.withResolvers<void>();
+          const fixture: PausedRemoval = {
+            attempted: false,
+            resume: paused.resolve,
+            restore: () => {
+              chrome.tabs.remove = remove;
+            },
+          };
+          Object.assign(globalThis, { pausedRemoval: fixture });
+          chrome.tabs.remove = async (ids) => {
+            if (ids !== agent.id) return remove(Array.isArray(ids) ? ids : [ids]);
+            fixture.attempted = true;
+            // Model an acknowledged removal that leaves this Chrome tab in place.
+            await paused.promise;
+          };
+        },
+        { ownedUrl, ownerUrl: owner.url() },
+      );
+      interrupted = cli("session", "close", project);
+      await expect
+        .poll(() =>
+          worker.evaluate(
+            () => (globalThis as { pausedRemoval?: PausedRemoval }).pausedRemoval?.attempted,
+          ),
+        )
+        .toBe(true);
+      const hostCommand = `${hostBinary} chrome-extension://`;
+      const hosts = processes(hostCommand);
+      expect(hosts).toHaveLength(1);
+      const lost = hosts[0];
+      if (lost === undefined) throw new Error("test host is unavailable");
+      process.kill(lost, "SIGKILL");
+      await expect
+        .poll(async () => (await cli("status")).body.enabled, { timeout: 15_000 })
+        .toBe(true);
+      expect(processes(hostCommand)).not.toContain(lost);
+      expect((await interrupted).code).not.toBe(0);
+      await worker.evaluate(() =>
+        (globalThis as { pausedRemoval?: PausedRemoval }).pausedRemoval?.resume(),
+      );
+
+      const unconfirmed = await reclaim();
+      expect(unconfirmed.body.error).toBe("cleanup_unconfirmed");
+      expect((await cli("session", "ownership")).body.groups).toContainEqual(
+        expect.objectContaining({
+          identity: expect.objectContaining({ project }),
+          verifiedTabs: 1,
+        }),
+      );
+      expect(await observed("/?reconnect-close")).toBeDefined();
+      expect(owner.isClosed()).toBe(false);
+
+      await worker.evaluate(() =>
+        (globalThis as { pausedRemoval?: PausedRemoval }).pausedRemoval?.restore(),
+      );
+      expect((await reclaim()).code).toBe(0);
+      expect(await observed("/?reconnect-close")).toBeUndefined();
+      expect(owner.isClosed()).toBe(false);
+      expect((await cli("session", "ownership")).body.owner_review).toContainEqual({
+        project,
+        tabs: 1,
+      });
+    } finally {
+      await worker
+        .evaluate(() => {
+          const fixture = (globalThis as { pausedRemoval?: PausedRemoval }).pausedRemoval;
+          fixture?.resume();
+          fixture?.restore();
+        })
+        .catch(() => undefined);
+      await interrupted?.catch(() => undefined);
+      await cli("session", "close", project);
+      await owner.close();
+    }
+  },
+  60_000,
+);
 
 // The extension reloads itself when its installed files are newer, which ends
 // this host. Chrome for Testing disables command-line extensions on reload, so

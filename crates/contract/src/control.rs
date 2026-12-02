@@ -197,6 +197,8 @@ pub enum Refusal {
     InvalidRequest,
     #[error("the expected tab is closed or not in this session")]
     TargetClosed,
+    #[error("browser cleanup is unconfirmed for this session generation")]
+    CleanupUnconfirmed,
     #[error("the expected document was replaced")]
     StaleDocument,
     #[error("the execution exceeded its deadline; session state was reset")]
@@ -218,6 +220,7 @@ impl Refusal {
             Self::InvalidProject => "invalid_project",
             Self::InvalidRequest => "invalid_request",
             Self::TargetClosed => "target_closed",
+            Self::CleanupUnconfirmed => "cleanup_unconfirmed",
             Self::StaleDocument => "stale_document",
             Self::Timeout => "timeout",
             Self::ExecutorUnavailable => "executor_unavailable",

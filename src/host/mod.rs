@@ -1109,6 +1109,7 @@ impl Host {
             Some(error) => Err(match error["code"].as_str() {
                 Some("permission_required") => Failure::Refused(Refusal::PermissionRequired),
                 Some("target_closed") => Failure::Refused(Refusal::TargetClosed),
+                Some("cleanup_unconfirmed") => Failure::Refused(Refusal::CleanupUnconfirmed),
                 Some("capacity") => Failure::Refused(Refusal::Capacity),
                 _ => Failure::Cdp(cdp_error(error["message"].as_str().unwrap_or_default())),
             }),
@@ -1786,9 +1787,18 @@ impl Host {
                 } else if !self.state().durable_ownership {
                     Err(Refusal::ExtensionUnavailable)
                 } else {
+                    let recovery = recovery_digest(generation);
                     self.refusable(json!({
-                        "type": "reclaim", "group": project, "recovery": recovery_digest(generation),
-                    })).await.map(|_| Reply::Closed)
+                        "type": "reclaim", "group": project, "recovery": recovery,
+                    }))
+                    .await
+                    .and_then(|reply| {
+                        if reply == json!({ "recovery": recovery }) {
+                            Ok(Reply::Closed)
+                        } else {
+                            Err(Refusal::CleanupUnconfirmed)
+                        }
+                    })
                 }
             }
             Request::Close {
@@ -2204,6 +2214,44 @@ impl Host {
             .await
     }
 
+    async fn release_browser(
+        &self,
+        project: &str,
+        life: &Arc<SessionLife>,
+        close_tabs: bool,
+        terminal: bool,
+    ) -> Result<(), Refusal> {
+        let mut request = json!({ "type": "release", "group": project, "close": close_tabs });
+        let mut expected = json!({ "released": true });
+        if terminal {
+            request["terminate"] = json!(true);
+            expected["terminated"] = json!(true);
+        } else {
+            request["handoff"] = json!(!close_tabs);
+        }
+        // The phone link has no browser-local recoverable group registry.
+        let exact_close = close_tabs && (terminal || self.state().durable_ownership);
+        if exact_close {
+            let recovery = json!(recovery_digest(&life.generation));
+            request["recovery"] = recovery.clone();
+            expected["recovery"] = recovery;
+        }
+        let released = self
+            .refusable_work(request, Some(PendingWork::new(life.clone())))
+            .await;
+        if self.state().contract != Some(CONTRACT) {
+            return Err(Refusal::ExtensionUnavailable);
+        }
+        if exact_close {
+            if released.as_ref() != Ok(&expected) {
+                return Err(Refusal::CleanupUnconfirmed);
+            }
+        } else if released? != expected {
+            return Err(Refusal::ExtensionUnavailable);
+        }
+        Ok(())
+    }
+
     async fn close_generation(
         &self,
         project: &str,
@@ -2243,15 +2291,7 @@ impl Host {
             close_tabs && release && opened && state.connected && state.terminal_groups
         };
         if terminal {
-            let released = self.refusable_work(
-                json!({ "type": "release", "group": project, "close": true, "terminate": true }),
-                Some(PendingWork::new(life.clone())),
-            ).await?;
-            if released != json!({ "released": true, "terminated": true })
-                || self.state().contract != Some(CONTRACT)
-            {
-                return Err(Refusal::ExtensionUnavailable);
-            }
+            self.release_browser(project, life, true, true).await?;
             // This is proof that browser authority ended, not proof that an external action was
             // undone. Retire only this generation's no-longer-runnable transport work. Its callers
             // receive target_closed; no successful operation result is manufactured.
@@ -2307,17 +2347,8 @@ impl Host {
             return Err(Refusal::Timeout);
         }
         if release && opened && !terminal {
-            let released = self
-                .refusable_work(
-                    json!({ "type": "release", "group": project, "close": close_tabs, "handoff": !close_tabs }),
-                    Some(PendingWork::new(life.clone())),
-                )
+            self.release_browser(project, life, close_tabs, false)
                 .await?;
-            // Older {} ACKs, unverified or malformed releases, and an extension of another contract
-            // prove nothing: the release was attempted, but the close is not confirmed.
-            if released != json!({ "released": true }) || self.state().contract != Some(CONTRACT) {
-                return Err(Refusal::ExtensionUnavailable);
-            }
             self.release_cdp(life);
         }
         // Keep the closing generation registered until its artifact area is gone.
