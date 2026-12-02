@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   check:
-    uses: NDDev-Technocracy-OpenNetwork/nddev-ci/.github/workflows/check.yml@bbc52b3ed4637008399d6f20f1094e1532b95010 # v0.6.182
+    uses: NDDev-Technocracy-OpenNetwork/nddev-ci/.github/workflows/check.yml@ce059f3ab4818c06a3edbfe1082eca7846cf5c17 # v0.6.183
     permissions:
       contents: read
     with:
