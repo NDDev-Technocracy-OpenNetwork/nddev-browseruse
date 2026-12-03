@@ -124,8 +124,11 @@ async fn transfer(
         bounded.read_until(b'\n', &mut header),
     )
     .await?;
-    if header.len() > protocol::FRAME_LIMIT || header.last() != Some(&b'\n') {
+    if header.len() > protocol::FRAME_LIMIT {
         return Err(IoError::InvalidFrame);
+    }
+    if header.last() != Some(&b'\n') {
+        return Err(IoError::HostInterrupted);
     }
     let header: Header = serde_json::from_slice(&header).map_err(|_| IoError::InvalidResponse)?;
     if header.bytes > protocol::PAYLOAD_LIMIT {
@@ -403,6 +406,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn host_exit_without_a_reply_leaves_the_request_uncertain() {
+        assert_eq!(reply_with(Vec::new()).await, Err(IoError::HostInterrupted));
+    }
+
+    #[tokio::test]
+    async fn host_exit_partway_through_the_reply_header_is_interrupted() {
+        assert_eq!(
+            reply_with(b"{\"bytes\":4".to_vec()).await,
+            Err(IoError::HostInterrupted)
+        );
+    }
+
+    #[tokio::test]
+    async fn host_exit_partway_through_the_reply_payload_is_interrupted() {
+        assert_eq!(
+            reply_with(b"{\"bytes\":4}\nxy".to_vec()).await,
+            Err(IoError::HostInterrupted)
+        );
+    }
+
+    #[tokio::test]
     async fn reply_buffer_survives_a_peer_half_close() {
         let payload = br#"{"result":"closed"}"#;
         let mut response = format!("{{\"bytes\":{}}}\n", payload.len()).into_bytes();
@@ -416,13 +440,15 @@ mod tests {
             reply_with(b"{\"bytes\":1048577}\n".to_vec()).await,
             Err(IoError::OutputLimit)
         );
+        let mut oversized_header = vec![b' '; protocol::FRAME_LIMIT];
+        oversized_header.push(b'\n');
         assert_eq!(
-            reply_with(b"{\"bytes\":4}\nxy".to_vec()).await,
+            reply_with(oversized_header).await,
             Err(IoError::InvalidFrame)
         );
         assert_eq!(
-            reply_with(b"{\"bytes\":0}".to_vec()).await,
-            Err(IoError::InvalidFrame)
+            reply_with(b"{\"bytes\":}\n".to_vec()).await,
+            Err(IoError::InvalidResponse)
         );
     }
 

@@ -18,16 +18,16 @@
     "version": "2.1.12"
   },
   {
-    "file": "i18next-27.2.1.txt",
+    "file": "i18next-27.2.4.txt",
     "license": "MIT",
     "name": "i18next",
-    "version": "27.2.1"
+    "version": "27.2.4"
   },
   {
-    "file": "i18next-icu-2.7.0.txt",
+    "file": "i18next-icu-2.7.1.txt",
     "license": "MIT",
     "name": "i18next-icu",
-    "version": "2.7.0"
+    "version": "2.7.1"
   },
   {
     "file": "intl-messageformat-12.1.4.txt",

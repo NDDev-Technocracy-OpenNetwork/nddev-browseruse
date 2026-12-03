@@ -180,6 +180,7 @@ class Refusal extends Error {}
 
 let port: chrome.runtime.Port | undefined;
 let enabled = false;
+let publishedControl: ReturnType<typeof controlBlock>;
 let observation: Observation = "off";
 let privateSites: string[] = [];
 let retry = 1000;
@@ -329,9 +330,9 @@ async function badge(): Promise<void> {
   const [text, color] =
     hostContract !== undefined || (hostBuild !== undefined && !hostReady)
       ? ["!", colors.error]
-      : !enabled
+      : !desiredEnabled || !consented
         ? ["OFF", colors.neutral]
-        : !port
+        : !enabled
           ? ["…", colors.warning]
           : managedGroups?.pressured()
             ? ["!", colors.warning]
@@ -549,6 +550,7 @@ function connect(): void {
       .finally(() => setTimeout(connect, retry));
     retry = Math.min(retry * 2, 60_000);
   });
+  publishedControl = controlBlock();
   send({
     type: "hello",
     protocol: PROTOCOL,
@@ -557,6 +559,7 @@ function connect(): void {
     contract: CONTRACT,
     userAgent: navigator.userAgent,
     enabled: false,
+    controlBlock: publishedControl,
     // The host takes agent downloads' files from this worker (see `downloads` below).
     downloads: chrome.downloads !== undefined,
     // The host may send a message larger than Chrome passes in parts this worker joins.
@@ -790,7 +793,7 @@ async function dispatch(message: Answered): Promise<unknown> {
     message.type !== "forget" &&
     message.type !== "ownership"
   ) {
-    throw new Refusal("permission_required");
+    throw new Refusal(controlBlock());
   }
   switch (message.type) {
     case "ownership":
@@ -1739,6 +1742,29 @@ function compatibleHost(version: string): boolean {
   return true;
 }
 
+function controlBlock():
+  | "permission_required"
+  | "consent_required"
+  | "extension_unavailable"
+  | "host_unavailable"
+  | undefined {
+  if (enabled) return undefined;
+  if (!desiredEnabled) return "permission_required";
+  if (!consented) return "consent_required";
+  if (hostContract !== undefined || (hostBuild !== undefined && !hostReady)) {
+    return "extension_unavailable";
+  }
+  return "host_unavailable";
+}
+
+function publishControl(): void {
+  if (!port) return;
+  const block = controlBlock();
+  if (block === publishedControl) return;
+  publishedControl = block;
+  send({ type: "control", enabled, controlBlock: block });
+}
+
 async function applyPolicy(): Promise<void> {
   const generation = ++policyGeneration;
   const allowed = consented && hostReady && hostContract === undefined;
@@ -1752,15 +1778,13 @@ async function applyPolicy(): Promise<void> {
     // Admission and the host's policy close before awaiting a possibly slow detach.
     enabled = false;
     closeAll();
-    send({ type: "control", enabled: false });
     policyDrain = policyDrain.then(() => detachAll(true));
   }
+  if (!nextEnabled) publishControl();
   await policyDrain;
   if (generation !== policyGeneration) return;
-  if (nextEnabled && !enabled) {
-    enabled = true;
-    send({ type: "control", enabled: true });
-  }
+  enabled = nextEnabled;
+  publishControl();
   await badge();
 }
 

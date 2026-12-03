@@ -743,6 +743,29 @@ fn recovery_input() -> Option<Vec<u8>> {
 }
 
 #[cfg(any(unix, windows))]
+async fn retry_host<T, F>(mut operation: impl FnMut() -> F) -> Result<T, Error>
+where
+    F: std::future::Future<Output = Result<T, Error>>,
+{
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let mut delay = Duration::from_millis(100);
+    loop {
+        let result = operation().await;
+        // Both codes mean this request was refused before any effect. A lost reply is uncertain.
+        if !matches!(
+            result,
+            Err(Error::Refused(protocol::Refusal::HostUnavailable)
+                | Error::Io(nddev_browseruse::IoError::Unavailable))
+        ) || tokio::time::Instant::now() + delay >= deadline
+        {
+            return result;
+        }
+        tokio::time::sleep(delay).await;
+        delay = (delay * 2).min(Duration::from_secs(1));
+    }
+}
+
+#[cfg(any(unix, windows))]
 async fn client(words: &[&str]) -> ExitCode {
     let client = match BrowserUseClient::for_current_user() {
         Ok(client) => client,
@@ -770,19 +793,14 @@ async fn client(words: &[&str]) -> ExitCode {
         ["update"] => client.update(cancellation).await.map(|(reload, restart)| {
             print(&serde_json::json!({ "reload": reload, "restart": restart }))
         }),
-        ["session", "new", project] => client
-            .open(project, cancellation)
+        ["session", "new", project] => retry_host(|| client.open(project, cancellation.clone()))
             .await
             .map(|session| print(&session)),
         ["session", "new", project, "--recoverable"] => {
-            match client.create_owned(project, cancellation.clone()).await {
-                Ok(session) => {
-                    if let Err(error) = client.open_owned(&session, cancellation).await {
-                        return failed(&error);
-                    }
-                    print(&session);
-                    Ok(())
-                }
+            match retry_host(|| client.create_owned(project, cancellation.clone())).await {
+                Ok(session) => retry_host(|| client.open_owned(&session, cancellation.clone()))
+                    .await
+                    .map(|_| print(&session)),
                 Err(error) => Err(error),
             }
         }
@@ -879,15 +897,16 @@ async fn client(words: &[&str]) -> ExitCode {
             let Some(execution) = execution else {
                 return usage();
             };
-            return match client
-                .execute(
+            return match retry_host(|| {
+                client.execute(
                     project,
                     &execution.code,
                     execution.timeout,
-                    execution.expect,
-                    cancellation,
+                    execution.expect.clone(),
+                    cancellation.clone(),
                 )
-                .await
+            })
+            .await
             {
                 Ok(outcome) if execution.json => {
                     print(&outcome);
@@ -1133,6 +1152,27 @@ fn code(error: &Error) -> &'static str {
         Error::InvalidResponse => "invalid_response",
         Error::UnsupportedPlatform => "unsupported_platform",
     }
+}
+
+#[cfg(all(test, any(unix, windows)))]
+#[tokio::test]
+async fn host_retry_stops_on_an_interrupted_request() {
+    use std::future::ready;
+
+    let mut attempts = 0;
+    let result = retry_host(|| {
+        attempts += 1;
+        ready(Err::<(), _>(match attempts {
+            1 => Error::Refused(protocol::Refusal::HostUnavailable),
+            _ => Error::Io(nddev_browseruse::IoError::HostInterrupted),
+        }))
+    })
+    .await;
+    assert_eq!(attempts, 2);
+    assert!(matches!(
+        result,
+        Err(Error::Io(nddev_browseruse::IoError::HostInterrupted))
+    ));
 }
 
 fn usage() -> ExitCode {

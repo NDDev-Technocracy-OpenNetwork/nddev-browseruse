@@ -183,8 +183,14 @@ pub struct Header {
 pub enum Refusal {
     #[error("agent browser control is disabled by the owner")]
     PermissionRequired,
-    #[error("the NDS browser extension is not connected")]
+    #[error("the browser extension is not connected or compatible")]
     ExtensionUnavailable,
+    #[error("the browser host is starting or restarting")]
+    HostUnavailable,
+    #[error("the browser host disconnected; inspect the session before retrying")]
+    HostInterrupted,
+    #[error("the browser extension is waiting for the owner to accept its consent prompt")]
+    ConsentRequired,
     #[error("the session is already executing")]
     Busy,
     #[error("the session or tab limit is reached")]
@@ -214,6 +220,9 @@ impl Refusal {
         match self {
             Self::PermissionRequired => "permission_required",
             Self::ExtensionUnavailable => "extension_unavailable",
+            Self::HostUnavailable => "host_unavailable",
+            Self::HostInterrupted => "host_interrupted",
+            Self::ConsentRequired => "consent_required",
             Self::Busy => "busy",
             Self::Capacity => "capacity",
             Self::SessionNotFound => "session_not_found",

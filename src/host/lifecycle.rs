@@ -249,7 +249,7 @@ impl Host {
         {
             session.closing = true;
             session.close_tabs = true;
-            session.life.stop.cancel();
+            session.life.cancel(Refusal::SessionNotFound);
             session.client = None;
             capture::revoke(session);
         }

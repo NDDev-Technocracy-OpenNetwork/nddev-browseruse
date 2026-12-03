@@ -90,6 +90,16 @@ Other cases:
 - `--json` prints the full answer instead, including each tab's `target` and `document`.
 - `--expect <target>:<document>` refuses to run against a replaced document.
 
+### Host availability
+
+- `permission_required` means the owner disabled agent control. `consent_required` means the
+  extension is waiting for the owner to accept its consent prompt.
+- `host_unavailable` means the host is starting or reconnecting. Session creation and execution
+  wait briefly when a request was refused before admission or could not connect.
+  `extension_unavailable` means a compatible extension has not connected.
+- `host_interrupted` means the host disconnected while handling a request. Inspect the session
+  and the page before repeating it. An action already sent may still have taken effect.
+
 ### Time limits
 
 `--timeout <ms>` bounds one execution: 10 s by default, 25 s at most. Split longer work into
@@ -133,7 +143,8 @@ or to spare this one's resources.
   `nddev-browseruse --device pc session new docs`, then `nddev-browseruse --device pc -s docs -e '...'`.
   The code runs on that device, beside its browser, and replies read the same.
 - A local `config --default-device <name>` sets the next CLI process's default. `--local`
-  bypasses configured defaults. Forwarding requires peer CLI 0.2.5 or later; it explicitly
+  bypasses configured defaults. An empty device default keeps commands local even if the list
+  contains exactly one remote. Forwarding requires peer CLI 0.2.5 or later; it explicitly
   chooses that peer's local runtime, so its own default cannot forward the command again.
   Legacy `NDS_BROWSER_DEVICE` settings are refused; migrate and clear them before continuing.
 - Artifacts stay on the device. `nddev-browseruse --device pc -s docs artifact list` lists them, and

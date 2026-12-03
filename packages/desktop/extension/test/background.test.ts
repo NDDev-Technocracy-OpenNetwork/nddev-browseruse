@@ -83,6 +83,7 @@ class Browser {
   // and install events the worker listens to.
   stored: Record<string, unknown> = { consentRevision: 1 };
   hostVersion = "0.2.7";
+  aboutHeld: ReturnType<typeof deferred> | undefined;
   manifest: { version: string; key?: string } = { version: "0.0.4" };
   controlStartsBlank = false;
   storageHeld: ReturnType<typeof deferred> | undefined;
@@ -208,14 +209,16 @@ class Browser {
         connectNative: () => ({
           postMessage: (message: Message) => {
             this.posted.push(message);
-            if (message.type === "about")
-              queueMicrotask(() =>
+            if (message.type === "about") {
+              const reply = () =>
                 this.port.onMessage.fire({
                   type: "about",
                   version: this.hostVersion,
                   commit: "fixture",
-                }),
-              );
+                });
+              if (this.aboutHeld) void this.aboutHeld.promise.then(reply);
+              else queueMicrotask(reply);
+            }
           },
           onMessage: this.port.onMessage,
           onDisconnect: this.port.onDisconnect,
@@ -526,6 +529,33 @@ test("a delayed reconnect remains in the Chrome context that created its worker"
     await Bun.sleep(10);
   expect(hellos(first.browser)).toBe(2);
   expect(second.browser.port.onMessage.listeners).toHaveLength(listeners);
+});
+
+test("a reconnect refuses browser work as host unavailable until the policy is ready", async () => {
+  const { browser, send } = await worker({}, []);
+  const about = deferred();
+  browser.aboutHeld = about;
+  browser.port.onDisconnect.fire();
+  browser.startup.fire();
+  try {
+    await until(() => browser.posted.filter((message) => message.type === "hello").length === 2);
+    expect(await send({ type: "claim", group: "pending" })()).toMatchObject({
+      error: { code: "host_unavailable" },
+    });
+    expect(browser.created).toEqual([]);
+  } finally {
+    about.resolve();
+  }
+  await until(
+    () =>
+      browser.posted.filter((message) => message.type === "control" && message.enabled === true)
+        .length === 2,
+  );
+  expect((await send({ type: "claim", group: "resumed" })()).result).toBeDefined();
+  await popup(browser, { type: "set", enabled: false });
+  expect(await send({ type: "claim", group: "disabled" })()).toMatchObject({
+    error: { code: "permission_required" },
+  });
 });
 
 test("a control tab that has not committed its URL is already excluded from agent authority", async () => {
@@ -1871,7 +1901,11 @@ test("an older host stays paused even after consent until a compatible build ans
   const messages = browser.posted.filter(
     (message) => message.type === "control" || message.type === "observation",
   );
-  expect(messages.map((message) => message.type)).toEqual(["observation", "control"]);
+  expect(messages).toMatchObject([
+    { type: "control", enabled: false, controlBlock: "extension_unavailable" },
+    { type: "observation", profile: "full" },
+    { type: "control", enabled: true },
+  ]);
 });
 
 test("an unpacked worker leaves admission off on the first legacy rollback connection", async () => {

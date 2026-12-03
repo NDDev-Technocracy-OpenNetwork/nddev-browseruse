@@ -25,7 +25,7 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, MutexGuard,
+        Arc, Mutex, MutexGuard, OnceLock,
         atomic::{AtomicU8, AtomicU64, Ordering},
     },
     time::{Duration, Instant, SystemTime},
@@ -172,7 +172,7 @@ const CONTRACT: u64 = crate::protocol::VERSION as u64;
 #[derive(Default)]
 struct State {
     connected: bool,
-    enabled: bool,
+    control_block: Option<Refusal>,
     /// The contract the connected extension announced; only [`CONTRACT`] is admitted.
     contract: Option<u64>,
     extension: String,
@@ -248,6 +248,7 @@ struct Tab {
 struct SessionLife {
     generation: String,
     stop: CancellationToken,
+    stop_reason: OnceLock<Refusal>,
     executor: tokio::sync::Mutex<Option<executor::Executor>>,
     close: tokio::sync::Mutex<()>,
     uncertain: std::sync::atomic::AtomicBool,
@@ -263,6 +264,7 @@ impl SessionLife {
         Ok(Self {
             generation: token()?,
             stop: CancellationToken::new(),
+            stop_reason: OnceLock::new(),
             executor: tokio::sync::Mutex::new(None),
             close: tokio::sync::Mutex::new(()),
             uncertain: std::sync::atomic::AtomicBool::new(false),
@@ -271,6 +273,18 @@ impl SessionLife {
             cdp_pending: watch::channel(0).0,
             started: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    fn cancel(&self, reason: Refusal) {
+        let _ = self.stop_reason.set(after_admission(reason));
+        self.stop.cancel();
+    }
+
+    fn stopped(&self) -> Refusal {
+        self.stop_reason
+            .get()
+            .copied()
+            .unwrap_or(Refusal::SessionNotFound)
     }
 }
 
@@ -686,6 +700,26 @@ fn bounded(text: &str, limit: usize) -> String {
     }
 }
 
+fn control_block(message: &Value) -> Option<Refusal> {
+    match message["controlBlock"].as_str() {
+        Some("host_unavailable") => Some(Refusal::HostUnavailable),
+        Some("extension_unavailable") => Some(Refusal::ExtensionUnavailable),
+        Some("consent_required") => Some(Refusal::ConsentRequired),
+        Some("permission_required") => Some(Refusal::PermissionRequired),
+        // Older workers only send the effective enabled flag.
+        _ if message["enabled"].as_bool() == Some(true) => None,
+        _ => Some(Refusal::PermissionRequired),
+    }
+}
+
+/// An admitted request or a stopped generation must never get a retryable startup refusal.
+fn after_admission(refusal: Refusal) -> Refusal {
+    match refusal {
+        Refusal::HostUnavailable => Refusal::HostInterrupted,
+        refusal => refusal,
+    }
+}
+
 impl Host {
     fn state(&self) -> MutexGuard<'_, State> {
         self.state
@@ -750,7 +784,7 @@ impl Host {
         };
         let state = self.state();
         let admitted = state.connected
-            && state.enabled
+            && state.control_block.is_none()
             && state.contract == Some(CONTRACT)
             && (!split || state.parts)
             && state.sessions.get(&forward.project).is_some_and(|session| {
@@ -911,7 +945,7 @@ impl Host {
                 let mut state = self.state();
                 let first = !state.connected;
                 state.connected = true;
-                state.enabled = message["enabled"].as_bool() == Some(true);
+                state.control_block = control_block(&message);
                 state.contract = message["contract"].as_u64();
                 state.downloads = message["downloads"].as_bool() == Some(true);
                 state.parts = message["parts"].as_bool() == Some(true);
@@ -937,7 +971,7 @@ impl Host {
                 } else {
                     // An extension of another contract may still answer cleanup, but admits nothing,
                     // and the lives it met end here, so a later supported hello revives none.
-                    Self::seal(&mut state);
+                    Self::seal(&mut state, Refusal::ExtensionUnavailable);
                     tracing::warn!(event.name = "browser.extension.connected", outcome = "rejected", error.type = "contract");
                     // The owner sees it in the popup instead of an extension that silently does
                     // nothing.
@@ -986,7 +1020,7 @@ impl Host {
             Some("observation") => {
                 self.observe(observation::Observation::parse(&message["profile"]))
             }
-            Some("control") => self.on_control(message["enabled"].as_bool() == Some(true)),
+            Some("control") => self.on_control(control_block(&message)),
             Some("record") => {
                 let host = self.clone();
                 tokio::spawn(async move { host.record(&message).await });
@@ -1108,6 +1142,9 @@ impl Host {
             None => Ok(message.get("result").cloned().unwrap_or_else(|| json!({}))),
             Some(error) => Err(match error["code"].as_str() {
                 Some("permission_required") => Failure::Refused(Refusal::PermissionRequired),
+                Some("host_unavailable") => Failure::Refused(Refusal::HostUnavailable),
+                Some("extension_unavailable") => Failure::Refused(Refusal::ExtensionUnavailable),
+                Some("consent_required") => Failure::Refused(Refusal::ConsentRequired),
                 Some("target_closed") => Failure::Refused(Refusal::TargetClosed),
                 Some("cleanup_unconfirmed") => Failure::Refused(Refusal::CleanupUnconfirmed),
                 Some("capacity") => Failure::Refused(Refusal::Capacity),
@@ -1381,31 +1418,31 @@ impl Host {
         tracing::info!(event.name = "browser.target.detached", outcome = "stopped", error.type = reason);
     }
 
-    /// The owner's switch immediately denies new work and cancels sessions.
-    /// The owned sweep awaits resource cleanup; this notification is no drain ACK.
-    fn on_control(&self, enabled: bool) {
+    /// A policy block immediately denies new work. The owned sweep drains existing sessions.
+    fn on_control(&self, block: Option<Refusal>) {
         let mut state = self.state();
-        state.enabled = enabled;
-        if !enabled {
-            Self::seal(&mut state);
+        state.control_block = block;
+        if let Some(reason) = block {
+            Self::seal(&mut state, reason);
         }
-        let name = if enabled {
-            "browser.control.enabled"
-        } else {
-            "browser.control.disabled"
-        };
-        tracing::info!(event.name = name, outcome = "ok");
+        match block {
+            None => tracing::info!(event.name = "browser.control.enabled", outcome = "ok"),
+            Some(Refusal::PermissionRequired) => {
+                tracing::info!(event.name = "browser.control.disabled", outcome = "ok");
+            }
+            Some(_) => {}
+        }
     }
 
     /// Ends every current life: none acts again, and each is drained by its own strict release.
     /// A later switch or hello never revives one.
-    fn seal(state: &mut State) {
+    fn seal(state: &mut State, reason: Refusal) {
         state.tabs.clear();
         state.children.clear();
         for session in state.sessions.values_mut() {
             session.closing = true;
             session.close_tabs = true;
-            session.life.stop.cancel();
+            session.life.cancel(reason);
             capture::revoke(session);
             session.client = None;
         }
@@ -1415,10 +1452,9 @@ impl Host {
         {
             let mut state = self.state();
             state.connected = false;
-            state.enabled = false;
             for session in state.sessions.values_mut() {
                 session.closing = true;
-                session.life.stop.cancel();
+                session.life.cancel(Refusal::HostInterrupted);
                 capture::revoke(session);
                 session.client = None;
             }
@@ -1647,7 +1683,7 @@ impl Host {
                 let runtime_error = self.resolve_runtime().err();
                 let state = self.state();
                 Ok(Reply::Status(view::Status {
-                    enabled: state.enabled,
+                    enabled: state.connected && state.control_block.is_none(),
                     observation: Some(state.observation.as_str().to_owned()),
                     browser: state.browser.clone(),
                     extension: state.extension.clone(),
@@ -1856,8 +1892,8 @@ impl Host {
         if !state.connected || state.contract != Some(CONTRACT) {
             return Err(Refusal::ExtensionUnavailable);
         }
-        if !state.enabled {
-            return Err(Refusal::PermissionRequired);
+        if let Some(reason) = state.control_block {
+            return Err(reason);
         }
         Ok(())
     }
@@ -1987,7 +2023,7 @@ impl Host {
                 .filter(|session| Arc::ptr_eq(&session.life, life))
                 .ok_or(Refusal::SessionNotFound)?;
             if session.closing || life.stop.is_cancelled() {
-                return Err(Refusal::PermissionRequired);
+                return Err(life.stopped());
             }
             if session.opened {
                 return Ok(view_session(&mut state, project));
@@ -2027,7 +2063,7 @@ impl Host {
             if refusal == Refusal::Timeout || refusal == Refusal::ExtensionUnavailable {
                 life.uncertain.store(true, Ordering::Release);
             }
-            life.stop.cancel();
+            life.cancel(refusal);
             if let Some(session) = self
                 .state()
                 .sessions
@@ -2037,6 +2073,7 @@ impl Host {
                 session.closing = true;
                 session.close_tabs = true;
             }
+            let refusal = after_admission(refusal);
             tracing::warn!(event.name = "browser.session.opened", outcome = "rejected", error.type = refusal.code());
             return Err(refusal);
         }
@@ -2048,7 +2085,7 @@ impl Host {
                 .get(project)
                 .is_some_and(|s| Arc::ptr_eq(&s.life, life) && !s.closing);
             if !current || life.stop.is_cancelled() {
-                return Err(Refusal::PermissionRequired);
+                return Err(life.stopped());
             }
             if let Some(session) = state.sessions.get_mut(project) {
                 session.owner_group = claimed["owner"]
@@ -2113,7 +2150,7 @@ impl Host {
             // The life may have been closed or replaced while its release was answered; only the
             // current, open life claims its group again.
             if !Self::current(&state, project, life) {
-                return Err(Refusal::PermissionRequired);
+                return Err(life.stopped());
             }
             let tabs: Vec<i64> = state
                 .tabs
@@ -2145,7 +2182,7 @@ impl Host {
         // The same fence after the claim: a life closed meanwhile starts no executor, and its close
         // releases what the claim attached.
         if !Self::current(&state, project, life) {
-            return Err(Refusal::PermissionRequired);
+            return Err(life.stopped());
         }
         for entry in claimed["tabs"].as_array().into_iter().flatten() {
             if let Some(tab) = entry["tab"].as_i64() {
@@ -2271,7 +2308,7 @@ impl Host {
                 .ok_or(Refusal::SessionNotFound)?;
             session.closing = true;
             session.close_tabs |= close_tabs;
-            life.stop.cancel();
+            life.cancel(Refusal::SessionNotFound);
             capture::revoke(session);
             session.client = None;
             session.aliases.clear();
@@ -2398,7 +2435,10 @@ impl Host {
         expect: Option<Document>,
     ) -> Reply {
         let started = Instant::now();
-        let result = self.run(project, life, code, timeout_ms, expect).await;
+        let result = self
+            .run(project, life, code, timeout_ms, expect)
+            .await
+            .map_err(after_admission);
         let duration_ms = started.elapsed().as_millis() as u64;
         match &result {
             Ok(outcome) => match outcome.failure {
@@ -2453,7 +2493,7 @@ impl Host {
                 .filter(|s| Arc::ptr_eq(&s.life, life))
                 .ok_or(Refusal::SessionNotFound)?;
             if session.closing || life.stop.is_cancelled() {
-                return Err(Refusal::PermissionRequired);
+                return Err(life.stopped());
             }
             if !session.opened {
                 return Err(Refusal::SessionNotFound);
@@ -2516,7 +2556,7 @@ impl Host {
         }
         let current = executor.as_mut().unwrap();
         let ready = tokio::select! {
-            () = life.stop.cancelled() => Err(Refusal::PermissionRequired),
+            () = life.stop.cancelled() => Err(life.stopped()),
             result = current.ready(deadline) => result,
         };
         // Preserve the existing pending-start behavior: no script has run yet.
@@ -2527,7 +2567,7 @@ impl Host {
         let result = match ready {
             Err(refusal) => Err(refusal),
             Ok(()) => tokio::select! {
-                () = life.stop.cancelled() => Err(Refusal::PermissionRequired),
+                () = life.stop.cancelled() => Err(life.stopped()),
                 result = current.run(code, deadline) => result,
             },
         };
@@ -2538,7 +2578,7 @@ impl Host {
                     () = life.stop.cancelled() => {
                         self.stop_executor(project, life, &mut executor).await?;
                         running.finished = true;
-                        return Err(Refusal::PermissionRequired);
+                        return Err(life.stopped());
                     }
                     tabs = self.tabs(project) => tabs,
                 };
@@ -2699,7 +2739,7 @@ fn deliver(state: &mut State, project: &str, event: Value) {
         session.client = None;
         session.closing = true;
         session.close_tabs = true;
-        session.life.stop.cancel();
+        session.life.cancel(Refusal::SessionNotFound);
         tracing::warn!(event.name = "browser.client.dropped", outcome = "error", error.type = "queue_full", dropped_count = 1u64);
     }
 }
