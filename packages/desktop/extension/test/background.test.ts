@@ -536,6 +536,7 @@ test("a reconnect refuses browser work as host unavailable until the policy is r
   const about = deferred();
   browser.aboutHeld = about;
   browser.port.onDisconnect.fire();
+  browser.startup.fire();
   try {
     await until(() => browser.posted.filter((message) => message.type === "hello").length === 2);
     expect(await send({ type: "claim", group: "pending" })()).toMatchObject({
@@ -1900,7 +1901,11 @@ test("an older host stays paused even after consent until a compatible build ans
   const messages = browser.posted.filter(
     (message) => message.type === "control" || message.type === "observation",
   );
-  expect(messages.map((message) => message.type)).toEqual(["observation", "control"]);
+  expect(messages).toMatchObject([
+    { type: "control", enabled: false, controlBlock: "extension_unavailable" },
+    { type: "observation", profile: "full" },
+    { type: "control", enabled: true },
+  ]);
 });
 
 test("an unpacked worker leaves admission off on the first legacy rollback connection", async () => {
