@@ -8,7 +8,7 @@
 //!
 //! A phone browser has no tab groups, so an agent's tabs are the tabs it opened and the pages
 //! they opened; the owner's other tabs are never attached. The owner's switch is the link
-//! itself: it runs while the owner runs `nds-browser-use phone serve`.
+//! itself: it runs while the owner runs `nddev-browseruse phone serve`.
 
 use super::{
     adb,

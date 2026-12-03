@@ -210,16 +210,16 @@ mod tests {
 
     // An absolute program on this platform.
     const PROGRAM: &str = if cfg!(windows) {
-        r"C:\nds\nds-browser-use.exe"
+        r"C:\nds\nddev-browseruse.exe"
     } else {
-        "/usr/bin/nds-browser-use"
+        "/usr/bin/nddev-browseruse"
     };
 
     #[test]
     fn devices_reach_a_cli_over_ssh_or_a_command() {
         let file = serde_json::json!({ "schema": 1, "devices": {
             "pc": { "ssh": "rldyourmnd-pc" },
-            "lab": { "ssh": "me@lab.example", "cli": "~/bin/nds-browser-use" },
+            "lab": { "ssh": "me@lab.example", "cli": "~/bin/nddev-browseruse" },
             "self": { "command": [PROGRAM] },
         }});
         let devices = Devices::parse(file.to_string().as_bytes()).unwrap();

@@ -1,5 +1,5 @@
 //! The activity journal on disk (docs/observability.md): what agents read with
-//! `nds-browser-use -s <project> activity`, and its one-week, size-bounded retention.
+//! `nddev-browseruse -s <project> activity`, and its one-week, size-bounded retention.
 //!
 //! Each executor of a project appends JSON lines to its own file in the project's journal
 //! directory; bodies are stored once by hash under `bodies/`. Reading never follows a link and

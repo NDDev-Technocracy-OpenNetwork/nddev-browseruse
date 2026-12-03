@@ -361,7 +361,7 @@ mod tests {
         let manifest = HostManifest {
             name: NATIVE_HOST,
             description: "",
-            path: Path::new("/opt/nds/nds-browser-use"),
+            path: Path::new("/opt/nddev/nddev-browseruse"),
             r#type: "stdio",
             allowed_origins: origins(),
         };

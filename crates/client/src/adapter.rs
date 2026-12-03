@@ -124,6 +124,9 @@ async fn transfer(
         bounded.read_until(b'\n', &mut header),
     )
     .await?;
+    if header.is_empty() {
+        return Err(IoError::HostInterrupted);
+    }
     if header.len() > protocol::FRAME_LIMIT || header.last() != Some(&b'\n') {
         return Err(IoError::InvalidFrame);
     }
@@ -400,6 +403,11 @@ mod tests {
         let reply = transfer(&path, b"{\"op\":\"status\"}\n", Duration::from_secs(2)).await;
         server.await.unwrap();
         reply
+    }
+
+    #[tokio::test]
+    async fn host_exit_without_a_reply_leaves_the_request_uncertain() {
+        assert_eq!(reply_with(Vec::new()).await, Err(IoError::HostInterrupted));
     }
 
     #[tokio::test]

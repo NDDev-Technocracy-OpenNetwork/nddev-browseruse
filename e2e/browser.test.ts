@@ -33,7 +33,7 @@ const extensionSource =
   process.env.NDS_TEST_EXTENSION ?? join(repository, "packages/desktop/extension");
 const executorSource =
   process.env.NDS_TEST_EXECUTOR ?? join(repository, "packages/executor/executor.ts");
-const root = mkdtempSync(join(tmpdir(), "nds-browser-use-acceptance-"));
+const root = mkdtempSync(join(tmpdir(), "nddev-browseruse-acceptance-"));
 // Socket paths must fit sun_path; the run's own directory keeps it isolated. On Windows the
 // temporary directory lies in the user's local application data, as the host requires.
 const runtime = mkdtempSync(
@@ -61,7 +61,7 @@ const profile = join(root, "profile");
 // The same layout `just install` creates: the host finds its extension files
 // next to `bin/`, so an update can reload the unpacked build.
 const prefix = join(root, "prefix");
-const hostBinary = join(prefix, "bin", windows ? "nds-browser-use.exe" : "nds-browser-use");
+const hostBinary = join(prefix, "bin", windows ? "nddev-browseruse.exe" : "nddev-browseruse");
 const installed = join(prefix, "extension");
 // Another extension that injects its own page as a frame, as password managers do.
 const foreign = join(repository, "e2e/foreign-extension");
@@ -2982,7 +2982,7 @@ test("a burst of large responses keeps the session's executor", async () => {
 // runs this CLI again, so the whole path is exercised without a second machine.
 test("a device's CLI runs a session's code there and hands its artifacts back", async () => {
   const devices = join(configuration, "devices.json");
-  const missing = join(root, "missing", "nds-browser-use");
+  const missing = join(root, "missing", "nddev-browseruse");
   // A device whose CLI answers, though no browser is connected there.
   const idleConfig = join(root, "idle-config");
   const idleSettings = join(idleConfig, "nds-browser-use");

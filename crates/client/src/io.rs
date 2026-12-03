@@ -27,6 +27,8 @@ pub enum IoError {
     Busy,
     #[error("browser host is unavailable")]
     Unavailable,
+    #[error("the browser host disconnected; inspect the session before retrying")]
+    HostInterrupted,
     #[error("browser control operation timed out during {0}")]
     Timeout(Phase),
     #[error("browser operation was cancelled")]
@@ -47,6 +49,7 @@ impl IoError {
             Self::InvalidConfiguration => "invalid_configuration",
             Self::Busy => "busy",
             Self::Unavailable => "unavailable",
+            Self::HostInterrupted => "host_interrupted",
             Self::Timeout(_) => "timeout",
             Self::Cancelled => "cancelled",
             Self::OutputLimit => "output_limit",
@@ -59,8 +62,18 @@ impl IoError {
 
 pub(crate) fn transport(error: std::io::Error, phase: Phase) -> IoError {
     match error.kind() {
-        std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused => {
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+            if phase == Phase::Connect =>
+        {
             IoError::Unavailable
+        }
+        std::io::ErrorKind::BrokenPipe
+        | std::io::ErrorKind::ConnectionReset
+        | std::io::ErrorKind::ConnectionAborted
+        | std::io::ErrorKind::NotConnected
+            if phase != Phase::Connect =>
+        {
+            IoError::HostInterrupted
         }
         std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock => IoError::Timeout(phase),
         std::io::ErrorKind::UnexpectedEof => IoError::InvalidFrame,

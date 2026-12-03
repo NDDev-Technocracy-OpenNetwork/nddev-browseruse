@@ -25,11 +25,11 @@ const windows = process.platform === "win32";
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const chrome = required("NDS_TEST_CHROME");
 const source = required("NDS_TEST_HOST");
-const root = mkdtempSync(join(tmpdir(), "nds-browser-use-phone-"));
+const root = mkdtempSync(join(tmpdir(), "nddev-browseruse-phone-"));
 const runtime = mkdtempSync(
   join(windows ? tmpdir() : (process.env.XDG_RUNTIME_DIR ?? "/tmp"), "nds-bu-"),
 );
-const binary = join(root, "bin", windows ? "nds-browser-use.exe" : "nds-browser-use");
+const binary = join(root, "bin", windows ? "nddev-browseruse.exe" : "nddev-browseruse");
 const profile = join(root, "profile");
 const serveLog = join(root, "phone.log");
 const serial = "nds-phone";
