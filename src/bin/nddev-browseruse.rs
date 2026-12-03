@@ -798,13 +798,9 @@ async fn client(words: &[&str]) -> ExitCode {
             .map(|session| print(&session)),
         ["session", "new", project, "--recoverable"] => {
             match retry_host(|| client.create_owned(project, cancellation.clone())).await {
-                Ok(session) => {
-                    if let Err(error) = client.open_owned(&session, cancellation).await {
-                        return failed(&error);
-                    }
-                    print(&session);
-                    Ok(())
-                }
+                Ok(session) => retry_host(|| client.open_owned(&session, cancellation.clone()))
+                    .await
+                    .map(|_| print(&session)),
                 Err(error) => Err(error),
             }
         }

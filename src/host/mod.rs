@@ -276,7 +276,7 @@ impl SessionLife {
     }
 
     fn cancel(&self, reason: Refusal) {
-        let _ = self.stop_reason.set(reason);
+        let _ = self.stop_reason.set(after_admission(reason));
         self.stop.cancel();
     }
 
@@ -709,6 +709,14 @@ fn control_block(message: &Value) -> Option<Refusal> {
         // Older workers only send the effective enabled flag.
         _ if message["enabled"].as_bool() == Some(true) => None,
         _ => Some(Refusal::PermissionRequired),
+    }
+}
+
+/// An admitted request or a stopped generation must never get a retryable startup refusal.
+fn after_admission(refusal: Refusal) -> Refusal {
+    match refusal {
+        Refusal::HostUnavailable => Refusal::HostInterrupted,
+        refusal => refusal,
     }
 }
 
@@ -2065,6 +2073,7 @@ impl Host {
                 session.closing = true;
                 session.close_tabs = true;
             }
+            let refusal = after_admission(refusal);
             tracing::warn!(event.name = "browser.session.opened", outcome = "rejected", error.type = refusal.code());
             return Err(refusal);
         }
@@ -2429,11 +2438,7 @@ impl Host {
         let result = self
             .run(project, life, code, timeout_ms, expect)
             .await
-            .map_err(|refusal| match refusal {
-                // The generation was already selected. Never retry its work by project name.
-                Refusal::HostUnavailable => Refusal::HostInterrupted,
-                refusal => refusal,
-            });
+            .map_err(after_admission);
         let duration_ms = started.elapsed().as_millis() as u64;
         match &result {
             Ok(outcome) => match outcome.failure {

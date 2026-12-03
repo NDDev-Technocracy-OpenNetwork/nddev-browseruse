@@ -1489,6 +1489,30 @@ async fn reconnect_negotiates_policy_without_granting_admission() {
 }
 
 #[tokio::test]
+async fn a_host_refusal_after_the_open_claim_is_not_retryable() {
+    let (host, mut queue, _root) = fixture();
+    let session = host.create_owned("work").unwrap();
+    let open = {
+        let host = host.clone();
+        tokio::spawn(async move { host.handle(Request::OpenOwned { session }).await })
+    };
+    let claim = message(&mut queue).await;
+    assert_eq!(claim["type"], "claim");
+    host.on_extension(json!({
+        "type": "result", "id": claim["id"],
+        "error": {"code": "host_unavailable", "message": "host_unavailable"}
+    }));
+    let result = open.await.unwrap();
+    host.shutdown().await.unwrap();
+    assert!(matches!(
+        result,
+        Reply::Refused {
+            refusal: Refusal::HostInterrupted
+        }
+    ));
+}
+
+#[tokio::test]
 async fn an_execution_after_the_switch_is_refused_for_the_switch_even_once_drained() {
     let (host, _queue, _root) = fixture();
     host.reserve("drained", false).unwrap();

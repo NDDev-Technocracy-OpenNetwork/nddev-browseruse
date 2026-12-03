@@ -71,12 +71,12 @@ pub(crate) fn transport(error: std::io::Error, phase: Phase) -> IoError {
         | std::io::ErrorKind::ConnectionReset
         | std::io::ErrorKind::ConnectionAborted
         | std::io::ErrorKind::NotConnected
+        | std::io::ErrorKind::UnexpectedEof
             if phase != Phase::Connect =>
         {
             IoError::HostInterrupted
         }
         std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock => IoError::Timeout(phase),
-        std::io::ErrorKind::UnexpectedEof => IoError::InvalidFrame,
         _ => IoError::Transport,
     }
 }

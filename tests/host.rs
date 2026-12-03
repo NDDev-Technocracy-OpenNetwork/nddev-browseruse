@@ -579,3 +579,85 @@ fn repeated_control_exchanges_all_reach_their_client() {
         failures.first()
     );
 }
+
+#[tokio::test]
+async fn recoverable_session_retries_open_after_reserving_the_same_generation() {
+    use nddev_browseruse::{
+        OwnedSession,
+        protocol::{Header, Refusal, Reply, Request},
+        view,
+    };
+    use nddev_browseruse_local_transport as socket;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+    let fixture = Fixture::new();
+    fixture.install();
+    std::fs::create_dir_all(fixture.runtime()).unwrap();
+    let listener = socket::bind(&fixture.runtime().join("control.sock")).unwrap();
+    let session = OwnedSession::new("work", "fixture-generation");
+    let serve = async {
+        for reply in [
+            Reply::OwnedSession(session.clone()),
+            Reply::Refused {
+                refusal: Refusal::HostUnavailable,
+            },
+            Reply::Session(view::Session {
+                project: session.project().into(),
+                tabs: 0,
+                executor: true,
+            }),
+        ] {
+            let mut stream = BufReader::new(socket::accept(&listener).await.unwrap());
+            let mut line = Vec::new();
+            stream.read_until(b'\n', &mut line).await.unwrap();
+            let request = serde_json::from_slice::<Request>(&line).unwrap();
+            match (&reply, request) {
+                (Reply::OwnedSession(_), Request::CreateOwned { project }) => {
+                    assert_eq!(project, session.project());
+                }
+                (
+                    Reply::Refused { .. } | Reply::Session(_),
+                    Request::OpenOwned { session: opened },
+                ) => {
+                    assert_eq!(opened, session);
+                }
+                _ => panic!("unexpected recoverable session operation"),
+            }
+            let payload = serde_json::to_vec(&reply).unwrap();
+            let mut frame = serde_json::to_vec(&Header {
+                bytes: payload.len(),
+            })
+            .unwrap();
+            frame.push(b'\n');
+            frame.extend(payload);
+            stream.get_mut().write_all(&frame).await.unwrap();
+            // Keep the connection open until the CLI has read its reply on every platform.
+            assert_eq!(stream.read(&mut [0]).await.unwrap(), 0);
+        }
+        std::future::pending::<()>().await;
+    };
+    let mut command = tokio::process::Command::from(fixture.command(&[
+        "session",
+        "new",
+        "work",
+        "--recoverable",
+    ]));
+    command.kill_on_drop(true);
+    let output = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::select! {
+            output = command.output() => output.unwrap(),
+            () = serve => unreachable!(),
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert_eq!(
+        serde_json::from_slice::<OwnedSession>(&output.stdout).unwrap(),
+        session
+    );
+}
