@@ -1,5 +1,5 @@
 //! The owner's observation profile (docs/observability.md). The extension's popup chooses it; the
-//! host keeps it, answers `NDS.observation` on a browser session and tells every such session of
+//! host keeps it, answers `NDDev.observation` on a browser session and tells every such session of
 //! a change, so each executor collects exactly what the profile allows.
 
 use super::{Host, State};
@@ -85,7 +85,7 @@ fn notify(state: &mut State, policy: &crate::diagnostics::Policy) {
         })
         .collect();
     for (project, alias) in targets {
-        let event = json!({ "method": "NDS.observation", "params": { "profile": profile, "epoch": epoch }, "sessionId": alias });
+        let event = json!({ "method": "NDDev.observation", "params": { "profile": profile, "epoch": epoch }, "sessionId": alias });
         super::deliver(state, &project, event);
     }
 }
@@ -172,7 +172,7 @@ impl Host {
         }
     }
 
-    /// `NDS.activity { records, flush }`: the executor's raw records for the session's journal,
+    /// `NDDev.activity { records, flush }`: the executor's raw records for the session's journal,
     /// kept only in the full profile. Writing happens off the async runtime.
     pub(super) async fn activity(&self, project: &str, params: &Value) -> Value {
         let policy = self.config.diagnostics.clone();
@@ -251,7 +251,7 @@ impl Host {
         json!({ "kept": kept })
     }
 
-    /// `NDS.recording { frame, words }`: the recorder's events or one event's frame for agent
+    /// `NDDev.recording { frame, words }`: the recorder's events or one event's frame for agent
     /// code, read from the journal as `recorder events` and `recorder frame` read it.
     pub(super) async fn recording(&self, project: &str, params: &Value) -> Value {
         let frame = params["frame"].as_bool() == Some(true);

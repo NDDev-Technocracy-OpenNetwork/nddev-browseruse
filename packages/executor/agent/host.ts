@@ -1,4 +1,4 @@
-// The executor's own browser-level CDP session to the host. The host answers its NDS commands
+// The executor's own browser-level CDP session to the host. The host answers its NDDev commands
 // there (a download's kept file, the owner's observation profile) and reports profile changes on
 // it, so collection follows the owner's switch between executions too (docs/observability.md).
 import type { Browser, CDPSession } from "playwright-core";
@@ -47,9 +47,13 @@ export function connect(browser: Browser): Promise<CDPSession | undefined> {
             listener: (params: { profile?: unknown; epoch?: unknown }) => void,
           ): void;
         }
-      ).on("NDS.observation", set);
-      configured = configure(await ask<ExecutorSettings>(cdp, "NDS.executorSettings", {}));
-      const answer = await ask<{ profile?: unknown; epoch?: unknown }>(cdp, "NDS.observation", {});
+      ).on("NDDev.observation", set);
+      configured = configure(await ask<ExecutorSettings>(cdp, "NDDev.executorSettings", {}));
+      const answer = await ask<{ profile?: unknown; epoch?: unknown }>(
+        cdp,
+        "NDDev.observation",
+        {},
+      );
       set(answer);
       browser.on("disconnected", () => set({ profile: "off" }));
       return cdp;
@@ -58,7 +62,7 @@ export function connect(browser: Browser): Promise<CDPSession | undefined> {
   return session;
 }
 
-/** The host's answer to one NDS command, or undefined when the host has no such session. */
+/** The host's answer to one NDDev command, or undefined when the host has no such session. */
 export async function hostCommand<T>(method: string, params: object): Promise<T | undefined> {
   const cdp = await session;
   return cdp ? ask<T>(cdp, method, params) : undefined;

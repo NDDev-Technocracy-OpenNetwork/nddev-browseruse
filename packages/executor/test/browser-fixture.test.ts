@@ -8,7 +8,7 @@ import { expect, test } from "vitest";
 import { launchFixture } from "../../../e2e/launch.js";
 
 test("the fixture launch omits Playwright's implicit sandbox disable from actual arguments", async () => {
-  const profile = mkdtempSync(join(tmpdir(), "nds-launch-arguments-"));
+  const profile = mkdtempSync(join(tmpdir(), "nddev-launch-arguments-"));
   try {
     let failure = "";
     try {
@@ -16,13 +16,13 @@ test("the fixture launch omits Playwright's implicit sandbox disable from actual
         executablePath: process.execPath,
         headless: true,
         timeout: 5000,
-        args: ["--nds-browser-fixture-argument-probe"],
+        args: ["--nddev-browser-fixture-argument-probe"],
       });
     } catch (error) {
       failure = String(error);
     }
     const launched = failure.split("\n").find((line) => line.includes("<launching>"));
-    expect(launched).toContain("--nds-browser-fixture-argument-probe");
+    expect(launched).toContain("--nddev-browser-fixture-argument-probe");
     expect(launched).not.toContain("--no-sandbox");
   } finally {
     rmSync(profile, { recursive: true, force: true });
@@ -30,7 +30,7 @@ test("the fixture launch omits Playwright's implicit sandbox disable from actual
 }, 15_000);
 
 test("a fixture cannot opt out of the sandbox through its options or arguments", async () => {
-  const profile = mkdtempSync(join(tmpdir(), "nds-launch-refusal-"));
+  const profile = mkdtempSync(join(tmpdir(), "nddev-launch-refusal-"));
   try {
     for (const options of [
       { chromiumSandbox: false },

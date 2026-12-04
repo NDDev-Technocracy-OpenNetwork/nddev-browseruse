@@ -356,7 +356,7 @@ mod tests {
 
     #[test]
     fn project_names_are_bounded_titles_and_path_segments() {
-        for valid in ["nds", "client-site_2", "a.b"] {
+        for valid in ["example", "client-site_2", "a.b"] {
             assert!(valid_project(valid), "{valid}");
         }
         for invalid in [
@@ -380,17 +380,17 @@ mod tests {
 
     #[test]
     fn requests_reject_unknown_operations_and_fields() {
-        let open: Request = serde_json::from_str(r#"{"op":"open","project":"nds"}"#).unwrap();
+        let open: Request = serde_json::from_str(r#"{"op":"open","project":"example"}"#).unwrap();
         assert_eq!(
             open,
             Request::Open {
-                project: "nds".into()
+                project: "example".into()
             }
         );
         for invalid in [
             r#"{"op":"shell","command":"id"}"#,
-            r#"{"op":"open","project":"nds","url":"https://example.com"}"#,
-            r#"{"op":"execute","project":"nds","code":"1"}"#,
+            r#"{"op":"open","project":"example","url":"https://example.com"}"#,
+            r#"{"op":"execute","project":"example","code":"1"}"#,
         ] {
             assert!(
                 serde_json::from_str::<Request>(invalid).is_err(),

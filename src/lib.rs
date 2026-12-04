@@ -53,7 +53,7 @@ pub const STORE_EXTENSION_ID: &str = "lpnfnhkdjamhnoknoohhmjfhhjkeofio";
 pub const EXTENSION_IDS: [&str; 2] = [UNPACKED_EXTENSION_ID, STORE_EXTENSION_ID];
 
 /// Chrome native messaging host name registered by `install`.
-pub const NATIVE_HOST: &str = "ai.nddev.nds.browser_use";
+pub const NATIVE_HOST: &str = "ai.nddev.browseruse";
 
 #[cfg(test)]
 mod tests {

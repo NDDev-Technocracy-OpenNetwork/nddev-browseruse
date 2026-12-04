@@ -204,7 +204,7 @@ export class Restore {
       return result;
     }
     if (change.put === "script:") {
-      const identifier = `nds-${this.nextScript++}`;
+      const identifier = `nddev-${this.nextScript++}`;
       // The script already ran in the current documents; a replay is for later ones only.
       put(`script:${identifier}`, {
         method,

@@ -122,7 +122,7 @@ pub fn host_directory(browser: Browser) -> Result<PathBuf, IoError> {
 /// configuration serves every browser.
 #[cfg(windows)]
 pub fn host_directory(_browser: Browser) -> Result<PathBuf, IoError> {
-    Ok(config_home()?.join("nds-browser-use"))
+    Ok(config_home()?.join("nddev-browseruse"))
 }
 
 /// Points the browser's registry value at the installed manifest.
@@ -324,12 +324,12 @@ fn state_home() -> Result<PathBuf, IoError> {
 
 /// The per-user state directory: the activity journal (docs/observability.md).
 pub fn state_dir() -> Result<PathBuf, IoError> {
-    Ok(state_home()?.join("nds-browser-use"))
+    Ok(state_home()?.join("nddev-browseruse"))
 }
 
 /// The per-user configuration directory: the host configuration and the agent's devices.
 pub(crate) fn config_dir() -> Result<PathBuf, IoError> {
-    Ok(config_home()?.join("nds-browser-use"))
+    Ok(config_home()?.join("nddev-browseruse"))
 }
 
 fn config_path() -> Result<PathBuf, IoError> {
@@ -357,7 +357,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn host_manifest_admits_only_the_nds_extension_builds() {
+    fn host_manifest_admits_only_the_nddev_extension_builds() {
         let manifest = HostManifest {
             name: NATIVE_HOST,
             description: "",
@@ -478,23 +478,23 @@ mod tests {
     fn windows_browsers_name_their_registry_keys() {
         assert_eq!(
             Browser::ChromeForTesting.registry_key(),
-            r"Software\Chromium\NativeMessagingHosts\ai.nddev.nds.browser_use"
+            r"Software\Chromium\NativeMessagingHosts\ai.nddev.browseruse"
         );
         assert_eq!(
             Browser::ChromeBeta.registry_key(),
-            r"Software\Google\Chrome\NativeMessagingHosts\ai.nddev.nds.browser_use"
+            r"Software\Google\Chrome\NativeMessagingHosts\ai.nddev.browseruse"
         );
         assert_eq!(
             Browser::Chromium.registry_key(),
-            r"Software\Chromium\NativeMessagingHosts\ai.nddev.nds.browser_use"
+            r"Software\Chromium\NativeMessagingHosts\ai.nddev.browseruse"
         );
         assert_eq!(
             Browser::EdgeDev.registry_key(),
-            r"Software\Microsoft\Edge\NativeMessagingHosts\ai.nddev.nds.browser_use"
+            r"Software\Microsoft\Edge\NativeMessagingHosts\ai.nddev.browseruse"
         );
         assert_eq!(
             Browser::Brave.registry_key(),
-            r"Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\ai.nddev.nds.browser_use"
+            r"Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\ai.nddev.browseruse"
         );
         assert!(
             host_directory(Browser::Chrome)

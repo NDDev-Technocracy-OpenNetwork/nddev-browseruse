@@ -38,7 +38,7 @@ const COMMAND_LIMIT: usize = 32 * 1_048_576;
 const FRAME_LIMIT: usize = 2 * COMMAND_LIMIT;
 /// Results such as full-page screenshots return through the 32 MiB extension limit.
 const MESSAGE_LIMIT: usize = 32 * 1_048_576;
-const BROWSER_TARGET: &str = "nds-browser";
+const BROWSER_TARGET: &str = "nddev-browser";
 /// Raw CDP sessions per agent session.
 const ALIASES: usize = 64;
 
@@ -440,7 +440,7 @@ impl Host {
         if session.aliases.len() >= ALIASES {
             return Err(Failure::Refused(crate::protocol::Refusal::Capacity));
         }
-        let id = format!("nds-cdp-{}", NEXT_ALIAS.fetch_add(1, Ordering::Relaxed));
+        let id = format!("nddev-cdp-{}", NEXT_ALIAS.fetch_add(1, Ordering::Relaxed));
         session.aliases.insert(id.clone(), alias);
         Ok(json!({ "sessionId": id }))
     }
@@ -537,15 +537,15 @@ impl Host {
                 }))
             }
             "Browser.setDownloadBehavior" => self.set_downloads(project, &params),
-            "NDS.takeDownload" => self.take_download(project, &params).await,
-            "NDS.observation" => Ok(self.observation()),
-            "NDS.executorSettings" => {
+            "NDDev.takeDownload" => self.take_download(project, &params).await,
+            "NDDev.observation" => Ok(self.observation()),
+            "NDDev.executorSettings" => {
                 Ok(serde_json::to_value(&self.config.executor_settings).unwrap_or_default())
             }
-            "NDS.activity" => Ok(self.activity(project, &params).await),
-            "NDS.recording" => Ok(self.recording(project, &params).await),
-            "NDS.capture" => Ok(self.capture(project, client, &params).await),
-            "NDS.videoLease" => serde_json::to_value(self.video_lease(project, client, &params))
+            "NDDev.activity" => Ok(self.activity(project, &params).await),
+            "NDDev.recording" => Ok(self.recording(project, &params).await),
+            "NDDev.capture" => Ok(self.capture(project, client, &params).await),
+            "NDDev.videoLease" => serde_json::to_value(self.video_lease(project, client, &params))
                 .map_err(|_| Failure::Refused(crate::protocol::Refusal::InvalidRequest)),
             "Target.setDiscoverTargets" => Ok(json!({})),
             "Target.setAutoAttach" => {
@@ -633,7 +633,7 @@ impl Host {
             }
             _ => Err(Failure::Cdp(json!({
                 "code": -32601,
-                "message": format!("'{method}' is not available to NDS agent sessions"),
+                "message": format!("'{method}' is not available to NDDev agent sessions"),
             }))),
         }
     }
@@ -808,7 +808,7 @@ mod tests {
         );
         let mut state = State::default();
         state.sessions.insert(
-            "nds".to_owned(),
+            "example".to_owned(),
             Session {
                 capture: None,
                 token: String::new(),
@@ -832,10 +832,10 @@ mod tests {
                 video_leases: HashMap::new(),
             },
         );
-        assert_eq!(tab_aliases(&state.sessions["nds"], 7), ["tab-7"]);
-        let events = close_aliases(&mut state, "nds", 7, "TARGET");
+        assert_eq!(tab_aliases(&state.sessions["example"], 7), ["tab-7"]);
+        let events = close_aliases(&mut state, "example", 7, "TARGET");
         assert_eq!(events, [detached_event("tab-7", "TARGET", "root")]);
-        let remaining: Vec<&String> = state.sessions["nds"].aliases.keys().collect();
+        let remaining: Vec<&String> = state.sessions["example"].aliases.keys().collect();
         assert_eq!(remaining.len(), 2);
         assert!(close_aliases(&mut state, "other", 8, "TARGET").is_empty());
     }

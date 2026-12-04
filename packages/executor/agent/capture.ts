@@ -461,7 +461,7 @@ export class Capture {
 
   private async listen(): Promise<void> {
     const session = this.session;
-    const binding = `__ndsAudio_${randomUUID().replaceAll("-", "")}`;
+    const binding = `__nddevAudio_${randomUUID().replaceAll("-", "")}`;
     const source = `(${startAudioTap.toString()})(${JSON.stringify(binding)})`;
     session.on("Runtime.bindingCalled", ({ name, payload }) => {
       if (name !== binding || this.finishing) return;

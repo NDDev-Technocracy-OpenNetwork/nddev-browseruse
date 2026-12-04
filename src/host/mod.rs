@@ -1,6 +1,6 @@
 //! The Chrome-spawned native messaging host.
 //!
-//! Chrome starts it for the pinned NDS extension and keeps it while the
+//! Chrome starts it for the pinned NDDev extension and keeps it while the
 //! extension's port is open. It owns all sessions; when the port closes every
 //! executor stops, agent tabs are released by the extension and the private
 //! sockets are removed.
@@ -656,7 +656,7 @@ fn browser_name(user_agent: &str) -> String {
 }
 
 fn tab_session(tab: i64) -> String {
-    format!("nds-tab-{tab}")
+    format!("nddev-tab-{tab}")
 }
 
 fn recovery_digest(generation: &str) -> String {
@@ -2964,7 +2964,7 @@ mod tests {
     #[test]
     fn only_another_file_at_the_binary_path_is_a_replacement() {
         let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("nds-browser-use");
+        let path = root.path().join("nddev-browseruse");
         std::fs::write(&path, b"host 1").unwrap();
         let started = Binary::at(&path).unwrap();
         assert!(!started.replaced());

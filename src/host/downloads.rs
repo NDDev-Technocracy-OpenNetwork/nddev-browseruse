@@ -1,7 +1,7 @@
 //! Agent downloads. Chrome refuses an extension's `Page.setDownloadBehavior`, so a download keeps
 //! the browser's folder. The extension names the finished file of each download that began in an
 //! agent tab, or in a tab one opened. The host keeps a copy in that session's area, hands its path
-//! to the executor's `NDS.takeDownload`, and then asks the extension to remove the browser's copy.
+//! to the executor's `NDDev.takeDownload`, and then asks the extension to remove the browser's copy.
 //! A file only ever goes to the session its download belongs to.
 
 use super::{Failure, Host};
@@ -18,7 +18,7 @@ use tokio::sync::Notify;
 /// Finished downloads a session keeps for its executor, and how long one waits to be taken.
 const KEPT: usize = 32;
 const KEEP_FOR: Duration = Duration::from_secs(300);
-/// The longest one `NDS.takeDownload` waits for a download that is still loading.
+/// The longest one `NDDev.takeDownload` waits for a download that is still loading.
 const WAIT_LIMIT: Duration = Duration::from_secs(30);
 const URL_LIMIT: usize = 8192;
 
@@ -143,7 +143,7 @@ impl Host {
         }
     }
 
-    /// `NDS.takeDownload { url, waitMs }`: the session's copy of the download at `url`, waiting
+    /// `NDDev.takeDownload { url, waitMs }`: the session's copy of the download at `url`, waiting
     /// at most `waitMs` while it still loads. Answers `{ file }`, `{ error }`, `{ pending: true,
     /// copying }` or, when the extension cannot name download files, `{ unsupported: true }`.
     pub(super) async fn take_download(

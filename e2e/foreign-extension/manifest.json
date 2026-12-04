@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "NDS e2e foreign frame",
+  "name": "nddev-browseruse e2e foreign frame",
   "description": "Test fixture: injects its own page as an iframe, like a password manager's inline menu.",
   "version": "1.0",
   "content_scripts": [

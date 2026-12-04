@@ -19,7 +19,7 @@ import { type FrameTree, Restore, restricted } from "./restore.js";
 // Bind callbacks and delayed reconnects to the platform context that created this worker.
 const chrome = globalThis.chrome;
 
-const HOST = "ai.nddev.nds.browser_use";
+const HOST = "ai.nddev.browseruse";
 const PROTOCOL = "1.3";
 const ENABLED = "enabled";
 // The owner's observation profile (docs/observability.md): what agent activity is collected.
@@ -41,15 +41,15 @@ const PRIVATE = "private";
 const LEGACY_RELOAD_RECEIPT = "reloadedFor";
 let reloading: chrome.runtime.Port | undefined;
 const OWNER = "owner:";
-const PIN = "nds-pin";
+const PIN = "nddev-pin";
 // Installed in every agent tab: remembers the element of the last right-click, for pinning.
-const CONTEXT = `if (!globalThis.__ndsContext) { globalThis.__ndsContext = true; addEventListener("contextmenu", (event) => { globalThis.__ndsContextTarget = event.target; }, true); }`;
-// Marks that element as the next pin, `[data-nds-pin="N"]`, or names the pin it already is.
-const PINNING = `(() => { const target = globalThis.__ndsContextTarget; if (!(target instanceof Element)) return 0; const known = Number(target.getAttribute("data-nds-pin")); if (known) return known; const number = Math.max(0, ...[...document.querySelectorAll("[data-nds-pin]")].map((pin) => Number(pin.getAttribute("data-nds-pin")) || 0)) + 1; target.setAttribute("data-nds-pin", String(number)); return number; })()`;
+const CONTEXT = `if (!globalThis.__nddevContext) { globalThis.__nddevContext = true; addEventListener("contextmenu", (event) => { globalThis.__nddevContextTarget = event.target; }, true); }`;
+// Marks that element as the next pin, `[data-nddev-pin="N"]`, or names the pin it already is.
+const PINNING = `(() => { const target = globalThis.__nddevContextTarget; if (!(target instanceof Element)) return 0; const known = Number(target.getAttribute("data-nddev-pin")); if (known) return known; const number = Math.max(0, ...[...document.querySelectorAll("[data-nddev-pin]")].map((pin) => Number(pin.getAttribute("data-nddev-pin")) || 0)) + 1; target.setAttribute("data-nddev-pin", String(number)); return number; })()`;
 // This worker's scripts in agent tabs (the right-click listener, the pin marker, the ghost cursor)
 // run in an isolated world of this name: the page sees none of their globals or properties, and
 // shares only the DOM with them.
-const WORLD = "nds";
+const WORLD = "nddev";
 
 // Events no agent uses that flood native messaging on busy pages.
 const NOISY = new Set(["Network.dataReceived", "Network.resourceChangedPriority"]);
@@ -77,7 +77,7 @@ const SETUP = new Set([
 // scrollbars and the text caret stay out of it; the accessibility labels a labelled screenshot
 // draws stay in.
 const SHOT_CSS =
-  "#nds-ghost-cursor { display: none !important } html { scrollbar-width: none !important } ::-webkit-scrollbar { display: none !important } * { caret-color: transparent !important }";
+  "#nddev-ghost-cursor { display: none !important } html { scrollbar-width: none !important } ::-webkit-scrollbar { display: none !important } * { caret-color: transparent !important }";
 // Chrome draws a tab the owner is not looking at about once a second, and Playwright waits for
 // two animation frames before each pointer action: an agent's click in such a tab took two
 // seconds, and a screenshot waited for a frame. Chrome draws a tab that is being captured as if
@@ -125,7 +125,7 @@ function asleep(tab: number): void {
 // The ghost cursor shows each agent mouse action in an agent tab and fades after 5 s. It moves only after the agent's own Input.dispatchMouseEvent, never with the owner's
 // mouse. A cursor the executor installed (ghostCursor.show) follows the mouse itself and is left
 // alone, and ghostCursor.hide turns this one off until the next show.
-const CURSOR = `((x, y, press) => { if (!document.documentElement || document.documentElement.hasAttribute("data-nds-cursor-off")) return; let host = document.getElementById("nds-ghost-cursor"); if (host && !host.__ndsMove) return; if (!host) { host = document.createElement("div"); host.id = "nds-ghost-cursor"; host.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:2147483647"; const root = host.attachShadow({ mode: "closed" }); const dot = document.createElement("div"); dot.style.cssText = "position:fixed;left:0;top:0;width:18px;height:18px;margin:-9px 0 0 -9px;border-radius:50%;background:rgba(0,0,0,.55);border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.4);opacity:0;transition:opacity .3s,transform .1s"; root.append(dot); document.documentElement.append(host); let idle; host.__ndsMove = (x, y, press) => { dot.style.left = x + "px"; dot.style.top = y + "px"; dot.style.opacity = "1"; if (press) { dot.style.transform = "scale(.7)"; setTimeout(() => { dot.style.transform = ""; }, 150); } clearTimeout(idle); idle = setTimeout(() => { dot.style.opacity = "0"; }, 5000); }; } host.__ndsMove(x, y, press); })`;
+const CURSOR = `((x, y, press) => { if (!document.documentElement || document.documentElement.hasAttribute("data-nddev-cursor-off")) return; let host = document.getElementById("nddev-ghost-cursor"); if (host && !host.__nddevMove) return; if (!host) { host = document.createElement("div"); host.id = "nddev-ghost-cursor"; host.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:2147483647"; const root = host.attachShadow({ mode: "closed" }); const dot = document.createElement("div"); dot.style.cssText = "position:fixed;left:0;top:0;width:18px;height:18px;margin:-9px 0 0 -9px;border-radius:50%;background:rgba(0,0,0,.55);border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.4);opacity:0;transition:opacity .3s,transform .1s"; root.append(dot); document.documentElement.append(host); let idle; host.__nddevMove = (x, y, press) => { dot.style.left = x + "px"; dot.style.top = y + "px"; dot.style.opacity = "1"; if (press) { dot.style.transform = "scale(.7)"; setTimeout(() => { dot.style.transform = ""; }, 150); } clearTimeout(idle); idle = setTimeout(() => { dot.style.opacity = "0"; }, 5000); }; } host.__nddevMove(x, y, press); })`;
 
 type HostRequest =
   | {
@@ -836,8 +836,8 @@ async function dispatch(message: Answered): Promise<unknown> {
       const current = await chrome.tabs.get(message.tab).catch(() => undefined);
       if (!current || !inLife(message.tab, held.life, current)) throw new Refusal("target_closed");
       still();
-      if (message.method === "NDS.notifyOwner") return notifyOwner(message.tab, message.params);
-      if (message.method === "NDS.clearOwner") return clearOwner(message.tab);
+      if (message.method === "NDDev.notifyOwner") return notifyOwner(message.tab, message.params);
+      if (message.method === "NDDev.clearOwner") return clearOwner(message.tab);
       await reattaching.get(message.tab);
       still();
       if (!message.session) {
@@ -1406,7 +1406,7 @@ async function notifyOwner(tab: number, params?: object): Promise<{ notification
   await chrome.notifications.create(id, {
     type: "basic",
     iconUrl: "icons/icon-128.png",
-    title: `NDS agent ${attached.get(tab)?.life.group} needs you`,
+    title: `Agent ${attached.get(tab)?.life.group} needs you`,
     message:
       typeof reason === "string" && reason.trim() !== ""
         ? reason.trim().slice(0, 200)
@@ -1451,7 +1451,7 @@ async function remember(tab: number, admitted: () => boolean): Promise<void> {
   await inWorld(tab, CONTEXT).catch(() => undefined);
 }
 
-// The owner points an agent at an element: right-click, "Pin this element for the NDS agent".
+// The owner points an agent at an element: right-click, "Pin this element for your agent".
 // Only tabs in an agent group can be pinned; the agent lists the pins with pinnedElements().
 async function pin(tab: number): Promise<void> {
   const attachment = usable(tab);
@@ -1460,29 +1460,29 @@ async function pin(tab: number): Promise<void> {
     await chrome.notifications.create(id, {
       type: "basic",
       iconUrl: "icons/icon-128.png",
-      title: "NDS agent pin",
+      title: "Agent pin",
       message:
-        "Only tabs in an NDS agent group can be pinned; move this tab into the agent's group first.",
+        "Only tabs in an agent group can be pinned; move this tab into the agent's group first.",
     });
     return;
   }
   const { result } = await inWorld(tab, PINNING, true);
   const number = typeof result?.value === "number" ? result.value : 0;
-  // Agent code reaches the pin as `globalThis.ndsPinnedElemN` too: the page's own world gets that
+  // Agent code reaches the pin as `globalThis.nddevPinnedElemN` too: the page's own world gets that
   // one name, only once the owner pinned.
   if (number > 0) {
     await chrome.debugger
       .sendCommand({ tabId: tab }, "Runtime.evaluate", {
-        expression: `globalThis.ndsPinnedElem${number} = document.querySelector('[data-nds-pin="${number}"]')`,
+        expression: `globalThis.nddevPinnedElem${number} = document.querySelector('[data-nddev-pin="${number}"]')`,
       })
       .catch(() => undefined);
   }
   await chrome.notifications.create(id, {
     type: "basic",
     iconUrl: "icons/icon-128.png",
-    title: `NDS agent ${attachment.life.group}`,
+    title: `Agent ${attachment.life.group}`,
     message: number
-      ? `Pinned as ndsPinnedElem${number}.`
+      ? `Pinned as nddevPinnedElem${number}.`
       : "Right-click the element itself to pin it.",
   });
 }

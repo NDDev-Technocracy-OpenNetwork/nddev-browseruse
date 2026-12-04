@@ -87,7 +87,7 @@ Check is read-only and offline;
 its prepared helper and dependencies can be copied to USA from the build host.
 Tests, builds and isolated browser acceptance run on build hosts only.
 
-The browser check uses `NDS_TEST_CHROME` when explicitly supplied, or downloads
+The browser check uses `NDDEV_BROWSERUSE_TEST_CHROME` when explicitly supplied, or downloads
 the pinned Chrome for Testing archive after checking its size and SHA-256.
 Chromium's sandbox remains enabled. The isolated Linux SUID sandbox helper
 requires permission to set its owner and mode; failure stops the check.
@@ -178,7 +178,7 @@ and tested before its release.
 
 ## Native configuration and migration
 
-The installer delivers `common.toml` and `profile.toml` under the existing `nds-browser-use`
+The installer delivers `common.toml` and `profile.toml` under the per-user `nddev-browseruse`
 configuration namespace. Valid operator edits survive reinstallation. An invalid file stops
 installation/startup; it is never silently replaced with defaults. `config` validates a complete
 composition before writing and supports `--runtime-dir`, `--default-device`, `--default-phone`
@@ -191,9 +191,9 @@ Reinstallation adds a newly introduced execution-budget section only when neithe
 source declares it. Defaults come from the compiled common configuration; all prior operator
 values stay. An explicitly malformed or incomplete section is rejected instead of replaced.
 
-Migrate `NDS_BROWSER_USE_RUNTIME_DIR`, `NDS_BROWSER_DEVICE`, `NDS_BROWSER_PHONE` to these fields
-and clear the old variables. A nonempty old setting refuses an operation with
-`invalid_configuration`. The config and local `--version` commands remain available for repair.
+Migrate `NDDEV_BROWSERUSE_RUNTIME_DIR`, `NDDEV_BROWSERUSE_DEVICE`,
+`NDDEV_BROWSERUSE_PHONE` to these fields and clear the old variables. A nonempty old
+setting refuses an operation with `invalid_configuration`. The config and local `--version` commands remain available for repair.
 Phone operations also reject legacy ADB endpoint variables. Runtime/ADB changes require finishing
 existing sessions and restarting the host; CLI defaults apply to the next CLI process. Explicit
 `--device`/`--phone` wins over a default, and `--local` bypasses both defaults. Forwarding needs a
@@ -273,7 +273,7 @@ admission and browser acceptance before its listing can become operational.
 `just store-materials /absolute/isolated-captures /absolute/new/materials` prepares
 five localized listings, permission/privacy/reviewer field copy, 1280×800 actual-popup
 compositions, 440×280 promos, optional 1400×560 marquees and 128/300 px logos. Captures
-come from `NDS_E2E_SHOTS` on an isolated browser acceptance run. Rust owns the input
+come from `NDDEV_BROWSERUSE_E2E_SHOTS` on an isolated browser acceptance run. Rust owns the input
 bounds, copy, provenance and output hashes; a thin sandboxed browser renderer uses the
 canonical DS/font package and does not load network resources. Inspect the PNGs before
 marking the packet reviewed. Store acceptance remains each store's decision.

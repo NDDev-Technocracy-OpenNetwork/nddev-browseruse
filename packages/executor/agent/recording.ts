@@ -13,7 +13,7 @@ import { Capture, type Clock, fitToAspectRatio } from "./capture";
 import { hostCommand } from "./host";
 
 function lease(request: VideoLeaseRequest): Promise<VideoLeaseReply | undefined> {
-  return hostCommand<VideoLeaseReply>("NDS.videoLease", request);
+  return hostCommand<VideoLeaseReply>("NDDev.videoLease", request);
 }
 
 type Span = { start: number; end: number };
@@ -297,9 +297,9 @@ type CursorStyle = "minimal" | "dot" | "screenstudio";
 
 // Drawn in the page itself, so that it follows the DOM mouse events that CDP input produces.
 function install(style: CursorStyle): void {
-  const id = "nds-ghost-cursor";
+  const id = "nddev-ghost-cursor";
   // Replaces the extension's cursor of agent mouse actions, which then stays off until hidden.
-  document.documentElement.removeAttribute("data-nds-cursor-off");
+  document.documentElement.removeAttribute("data-nddev-cursor-off");
   document.getElementById(id)?.remove();
   const host = document.createElement("div");
   host.id = id;
@@ -356,8 +356,8 @@ export const ghostCursor = {
     shown.delete(page);
     await page.evaluate(() => {
       // The extension's cursor of agent mouse actions stays off too, until the next show().
-      document.documentElement.setAttribute("data-nds-cursor-off", "");
-      const host = document.getElementById("nds-ghost-cursor") as
+      document.documentElement.setAttribute("data-nddev-cursor-off", "");
+      const host = document.getElementById("nddev-ghost-cursor") as
         | (HTMLElement & { stop?: () => void })
         | null;
       if (host?.stop) host.stop();

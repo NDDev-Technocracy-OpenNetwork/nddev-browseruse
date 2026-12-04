@@ -1685,7 +1685,7 @@ async fn any_other_contract_seals_open_lives_and_a_later_supported_hello_revives
     }
 }
 
-// A finished agent download is copied into its session, handed to `NDS.takeDownload` once, and
+// A finished agent download is copied into its session, handed to `NDDev.takeDownload` once, and
 // only then is the browser's copy let go; a failed one answers its error.
 #[tokio::test]
 async fn an_agent_download_is_kept_in_its_session_before_the_browser_copy_goes() {

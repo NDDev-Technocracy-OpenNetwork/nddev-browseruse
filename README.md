@@ -13,7 +13,8 @@ Moving a tab into an agent group or opening a link from an agent tab does not gr
 
 The standalone product preserves the public history of
 [NDS browser-use](https://github.com/NDDev-Technocracy-OpenNetwork-NDS/nddev-device-sync-browser-use).
-Existing native host, extension and local data identities remain compatible.
+Current host, data and protocol identities use nddev-browseruse names; the pinned extension
+keys keep existing extension IDs stable.
 Download the native packet and extension from [Releases](https://github.com/NDDev-Technocracy-OpenNetwork/nddev-browseruse/releases),
 then follow [installation](docs/desktop.md#install). Chrome is qualified; the Edge
 packet awaits its assigned catalog ID and actual Edge acceptance.

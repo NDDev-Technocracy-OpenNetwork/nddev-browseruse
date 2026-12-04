@@ -886,7 +886,7 @@ export async function getAriaSnapshot({
   // The scope mark is an attribute of this call alone, so neither the page's own attributes nor a
   // concurrent snapshot's mark is ever changed or removed.
   const scopeValue = crypto.randomUUID();
-  const scopeAttr = `data-nds-scope-${scopeValue}`;
+  const scopeAttr = `data-nddev-scope-${scopeValue}`;
   const scopeLocator = locator;
   // The session is this call's own from here on: every exit below detaches it.
   try {

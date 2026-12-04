@@ -25,7 +25,7 @@ an action that can change external state.
 
 Importing the library initializes no subscriber, exporter, process or browser.
 The standalone executable explicitly installs its local diagnostics sink.
-An NDS adapter belongs in NDS. It retains the original actor/device authority and maps task
+An adapter for NDS belongs in NDS itself. It retains the original actor/device authority and maps task
 lifecycle and cancellation onto owned generations, with its own telemetry composition. Browser
 consent remains an explicit owner decision; SDK discovery or construction never enables control.
 This product exposes the native process/RPC boundary; it does not implement the NDS module host,

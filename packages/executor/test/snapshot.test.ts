@@ -174,7 +174,7 @@ test("a part's snapshot marks it with its own attribute and leaves the page's ow
   Object.assign(locator, {
     evaluate: async (...args: Parameters<typeof evaluate>) => {
       await evaluate(...args);
-      marks.push(...Object.keys(attributes).filter((key) => key.startsWith("data-nds-scope-")));
+      marks.push(...Object.keys(attributes).filter((key) => key.startsWith("data-nddev-scope-")));
     },
   });
   await getAriaSnapshot({ page, locator });

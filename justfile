@@ -42,7 +42,7 @@ build:
 generate:
     {{ tools }} generate
 
-# Runs acceptance with NDS_TEST_CHROME in an isolated browser profile.
+# Runs acceptance with NDDEV_BROWSERUSE_TEST_CHROME in an isolated browser profile.
 [group('browser')]
 browser-check:
     {{ tools }} browser-check

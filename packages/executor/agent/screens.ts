@@ -96,7 +96,7 @@ export async function screenshotWithAccessibilityLabels(
     page.viewportSize() ??
     (await page.evaluate(() => ({ width: innerWidth, height: innerHeight })));
   const found = labels(view, size.width, size.height, options.interactiveOnly ?? true);
-  const id = `nds-labels-${Date.now()}`;
+  const id = `nddev-labels-${Date.now()}`;
   await page.evaluate(
     ({ id, found }) => {
       const host = document.createElement("div");

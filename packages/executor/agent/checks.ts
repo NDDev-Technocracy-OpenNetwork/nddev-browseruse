@@ -62,7 +62,7 @@ export async function checks(page: Page): Promise<Check[]> {
   return [...found].map(([vendor, solved]) => ({ vendor, solved }));
 }
 
-// The extension answers its own NDS domain in an agent tab: it shows the owner a notification
+// The extension answers its own NDDev domain in an agent tab: it shows the owner a notification
 // that opens the tab, or clears it.
 export async function owner(page: Page, method: string, params: object): Promise<unknown> {
   const cdp = await page.context().newCDPSession(page);

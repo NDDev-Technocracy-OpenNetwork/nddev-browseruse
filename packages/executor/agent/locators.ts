@@ -46,25 +46,25 @@ export async function getLocatorStringForElement(locator: Locator): Promise<stri
 }
 
 /**
- * The elements the owner pinned in a tab with right-click, "Pin this element for the NDS agent":
- * each is `globalThis.ndsPinnedElemN` in the page and `[data-nds-pin="N"]` for a locator.
+ * The elements the owner pinned in a tab with right-click, "Pin this element for your agent":
+ * each is `globalThis.nddevPinnedElemN` in the page and `[data-nddev-pin="N"]` for a locator.
  */
 export async function pinnedElements({ page }: { page: Page }): Promise<string> {
   const count = await page.evaluate(() =>
     Math.max(
       0,
-      ...[...document.querySelectorAll("[data-nds-pin]")].map(
-        (pin) => Number(pin.getAttribute("data-nds-pin")) || 0,
+      ...[...document.querySelectorAll("[data-nddev-pin]")].map(
+        (pin) => Number(pin.getAttribute("data-nddev-pin")) || 0,
       ),
     ),
   );
   if (!count) return "No pinned elements";
   const lines: string[] = [];
   for (let number = 1; number <= count; number++) {
-    const pin = `[data-nds-pin="${number}"]`;
+    const pin = `[data-nddev-pin="${number}"]`;
     const stable = await getLocatorStringForElement(page.locator(pin)).catch(() => "");
     lines.push(
-      `ndsPinnedElem${number}: locator(${JSON.stringify(pin)})${stable ? ` = ${stable}` : ""}`,
+      `nddevPinnedElem${number}: locator(${JSON.stringify(pin)})${stable ? ` = ${stable}` : ""}`,
     );
   }
   return lines.join("\n");
@@ -72,7 +72,7 @@ export async function pinnedElements({ page }: { page: Page }): Promise<string> 
 
 /**
  * The element a pinned-element expression names on the agent tab with that URL, such as
- * `globalThis.ndsPinnedElem1`: its outer HTML, at most 4000 characters, and its React component
+ * `globalThis.nddevPinnedElem1`: its outer HTML, at most 4000 characters, and its React component
  * when the page is a React build. The tab becomes `state.page`.
  */
 export async function inspectPinnedElement(
@@ -93,9 +93,9 @@ export async function inspectPinnedElement(
   if (!handle) return { url: page.url(), outerHTML: null, react: null };
   try {
     const outerHTML = await handle.evaluate((element) => element.outerHTML.slice(0, 4000));
-    const pin = await handle.evaluate((element) => element.getAttribute("data-nds-pin"));
+    const pin = await handle.evaluate((element) => element.getAttribute("data-nddev-pin"));
     const info = pin
-      ? await react({ locator: page.locator(`[data-nds-pin="${pin}"]`) }).catch(() => null)
+      ? await react({ locator: page.locator(`[data-nddev-pin="${pin}"]`) }).catch(() => null)
       : null;
     return { url: page.url(), outerHTML, react: info };
   } finally {
