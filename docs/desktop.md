@@ -131,7 +131,9 @@ Check the build, then register the host for the browser you use:
 /absolute/native-packet/bin/nddev-browseruse install --browser chrome --bun /absolute/bun --executor /absolute/native-packet/executor/executor.ts
 ```
 
-Use `chrome-beta` for Chrome Beta. Windows uses `bin/nddev-browseruse.exe`.
+Use `chrome-beta` for Chrome Beta with a separate profile. On macOS, see the
+[Chrome Beta registration table](#managed-chrome-125). Windows uses
+`bin/nddev-browseruse.exe`.
 Compare the source/version with the release's qualification evidence. GitHub artifact
 ZIPs normalize Unix executable permissions; after extracting a macOS/Linux packet,
 restore `chmod +x bin/nddev-browseruse` if the executable bit is absent.
@@ -171,7 +173,7 @@ and tested before its release.
 ### Managed Chrome 125+
 
 The signed CRX uses extension ID `jhoojacnnlnonojgfgkakkllmkcemcjh`.
-Register that origin before applying browser policy. Use `chrome-beta` for Chrome Beta.
+Register that origin before applying browser policy.
 
 ```sh
 /absolute/native-packet/bin/nddev-browseruse install --browser chrome \
@@ -196,14 +198,26 @@ the optional device enrollment token from
 }
 ```
 
-On macOS without MDM, place the Chrome Enterprise Core enrollment token at
-`/Library/Google/Chrome/CloudManagementEnrollmentToken` and restart Chrome to enroll.
-In the Google Admin console, add the extension by ID and custom update URL under
-**Chrome browser → Apps & extensions → Users & browsers**. Set **Force install**
-for the enrolled browsers' organizational unit. Chrome Beta uses the macOS policy
-domain `com.google.Chrome`. Chrome may filter sensitive policy from unmanaged
-local plists, so use cloud policy on an unmanaged Mac. With MDM, deliver the
-equivalent `ExtensionSettings` dictionary to that policy domain.
+On macOS, choose native-host registration by the Chrome Beta installation's
+profile directory. The app bundle ID identifies the installation.
+
+| Chrome Beta installation | App bundle ID | Profile directory under `~/Library/Application Support/` | `install --browser` |
+|---|---|---|---|
+| Side-by-side | `com.google.Chrome.beta` | `Google/Chrome Beta` | `chrome-beta` |
+| Non-side-by-side | `com.google.Chrome` | `Google/Chrome` | `chrome` |
+
+Both branded Beta installations read macOS enterprise policy from
+`com.google.Chrome`. With MDM, target that policy domain for `ExtensionSettings`
+and the `CloudManagementEnrollmentToken` policy. The device-level enrollment
+file for either installation is `/Library/Google/Chrome/CloudManagementEnrollmentToken`.
+Use that file on a Mac without MDM, then restart the browser to enroll. In the
+Google Admin console, add the extension by ID and custom update URL under
+**Chrome browser → Apps & extensions → Users & browsers** and set **Force install**
+for the enrolled browsers' organizational unit.
+
+See [Chromium's macOS Chrome flavors](https://chromium.googlesource.com/chromium/src/+/HEAD/docs/mac/flavors_of_chrome.md),
+[macOS policy loader selection](https://github.com/chromium/chromium/blob/main/chrome/browser/policy/chrome_browser_policy_connector.cc#L393-L413),
+and [macOS enrollment token lookup](https://github.com/chromium/chromium/blob/main/chrome/browser/policy/browser_dm_token_storage_mac.mm#L53-L68).
 
 Use the XML URL for policy and the versioned HTTPS CRX URL for the XML's
 `codebase`. For a static mirror, serve the CRX bytes as
