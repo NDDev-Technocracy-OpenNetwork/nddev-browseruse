@@ -4035,13 +4035,10 @@ test("a killed executor reports not ready, signals state loss once, and recovers
     const pids = processes(sessionArea);
     expect(pids.length).toBeGreaterThanOrEqual(1);
     for (const pid of pids) process.kill(pid, "SIGKILL");
-    await expect.poll(() => processes(sessionArea), { timeout: 10_000 }).toEqual([]);
-    // `session list` detects the dead child process instead of reporting a stale ready state.
-    expect((await cli("session", "list")).body).toContainEqual({
-      project,
-      tabs: 1,
-      executor: false,
-    });
+    // The command line can disappear before the child is waitable.
+    await expect
+      .poll(async () => (await cli("session", "list")).body, { timeout: 10_000 })
+      .toContainEqual({ project, tabs: 1, executor: false });
     // The first run after a ready executor dies reports `executor_unavailable` so the caller knows
     // JS `state` is gone, then clears the dead child for the next run.
     const lost = await run(project, "state.marker ?? 'reset'");
