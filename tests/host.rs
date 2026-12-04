@@ -69,6 +69,7 @@ impl Fixture {
         let mut command = Command::new(HOST);
         command
             .args(arguments)
+            .env("HOME", self.root.path())
             .env("XDG_CONFIG_HOME", self.root.path().join("config"))
             .env("XDG_STATE_HOME", self.root.path().join("state"))
             .env("LOCALAPPDATA", self.root.path())
@@ -192,6 +193,65 @@ fn a_foreign_origin_is_refused_before_any_local_state() {
             "a refused caller created the runtime directory"
         );
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn browser_install_registers_managed_origin_in_both_admission_files() {
+    let fixture = Fixture::new();
+    let id = "jhoojacnnlnonojgfgkakkllmkcemcjh";
+    let origin = format!("chrome-extension://{id}/");
+    let executor = fixture.root.path().join("executor.ts");
+    std::fs::write(&executor, b"").unwrap();
+    let output = fixture
+        .command(&[
+            "install",
+            "--browser",
+            "chrome-beta",
+            "--runtime-dir",
+            fixture.runtime().to_str().unwrap(),
+            "--bun",
+            HOST,
+            "--executor",
+            executor.to_str().unwrap(),
+            "--extension-id",
+            id,
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let install: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let manifest = Path::new(install["manifest"].as_str().unwrap());
+    assert!(manifest.starts_with(fixture.root.path()));
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(manifest).unwrap()).unwrap();
+    let admission: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(fixture.config().join("admission.json")).unwrap())
+            .unwrap();
+    assert_eq!(manifest["name"], "ai.nddev.browseruse");
+    assert_eq!(admission["ids"].as_array().unwrap().len(), 3);
+    for each in [
+        nddev_browseruse::UNPACKED_EXTENSION_ID,
+        nddev_browseruse::STORE_EXTENSION_ID,
+        id,
+    ] {
+        assert!(
+            admission["ids"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!(each))
+        );
+        assert!(
+            manifest["allowed_origins"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!(format!("chrome-extension://{each}/")))
+        );
+    }
+    let mut host = fixture.command(&[&origin]).spawn().unwrap();
+    appears(&fixture.runtime().join("control.sock"));
+    drop(host.stdin.take());
+    assert!(wait(&mut host, Duration::from_secs(5)).success());
 }
 
 #[test]

@@ -85,6 +85,8 @@ class Browser {
   hostVersion = "0.2.7";
   aboutHeld: ReturnType<typeof deferred> | undefined;
   manifest: { version: string; key?: string } = { version: "0.0.4" };
+  installType: "admin" | "development" | "normal" = "normal";
+  readonly updateAvailable = new Event();
   controlStartsBlank = false;
   storageHeld: ReturnType<typeof deferred> | undefined;
   reloadStorageHeld: ReturnType<typeof deferred> | undefined;
@@ -199,6 +201,9 @@ class Browser {
         },
         setBadgeBackgroundColor: async () => {},
       },
+      management: {
+        getSelf: async () => ({ installType: this.installType }),
+      },
       runtime: {
         id: "worker",
         getURL: (path: string) => `chrome-extension://worker/${path}`,
@@ -226,6 +231,7 @@ class Browser {
         onMessage: this.popup,
         onStartup: this.startup,
         onInstalled: this.installed,
+        onUpdateAvailable: this.updateAvailable,
       },
       tabs: {
         get: async (id: number) => this.tab(id),
@@ -1908,10 +1914,77 @@ test("an older host stays paused even after consent until a compatible build ans
   ]);
 });
 
+test("a managed worker ignores Chrome's injected key for host compatibility and disk reload", async () => {
+  const browser = new Browser({}, []);
+  browser.installType = "admin";
+  browser.manifest = { version: "0.2.15", key: "injected" };
+  await boot(browser);
+
+  expect(browser.posted.find((message) => message.type === "hello")).toMatchObject({
+    fixedFolderReload: false,
+  });
+  expect(await popup(browser, { type: "get" })).toMatchObject({ enabled: true });
+  browser.port.onMessage.fire({ type: "reload", version: "0.2.14" });
+  expect(browser.posted).toContainEqual({ type: "reloadSkipped", version: "0.2.14" });
+  expect(browser.reloads).toBe(0);
+
+  browser.port.onMessage.fire({ type: "incompatible", contract: 99 });
+  expect(await popup(browser, { type: "get" })).toMatchObject({ enabled: false });
+});
+
+test("a staged browser update waits for the matching host and the worker's active request", async () => {
+  const { browser, send } = await worker({ p: P }, [[1, P]]);
+  await send({ type: "claim", group: "p" })();
+  const held = deferred();
+  const method = "Page.enable";
+  browser.heldCommands.set(method, held);
+  const answer = send({ type: "cdp", group: "p", tab: 1, method });
+  try {
+    await until(() => browser.commands.some((command) => command.startsWith(method)));
+    browser.updateAvailable.fire({ version: "1.2.3" });
+    await until(() => browser.posted.some((message) => message.type === "browserUpdatePending"));
+    expect(browser.posted).toContainEqual({ type: "browserUpdatePending", version: "1.2.3" });
+    browser.port.onMessage.fire({ type: "browserUpdateReady", version: "1.2.2" });
+    expect(browser.reloads).toBe(0);
+    browser.port.onMessage.fire({ type: "browserUpdateReady", version: "1.2.3" });
+    expect(browser.reloads).toBe(0);
+  } finally {
+    held.resolve();
+  }
+  await answer();
+  await until(() => browser.reloads === 1);
+  browser.port.onMessage.fire({ type: "browserUpdateReady", version: "1.2.3" });
+  expect(browser.reloads).toBe(1);
+  expect(browser.stored.consentRevision).toBe(1);
+});
+
+test("a staged update is reannounced on the replacement native connection", async () => {
+  const browser = new Browser({}, []);
+  browser.installType = "admin";
+  await boot(browser);
+  browser.updateAvailable.fire({ version: "1.2.3" });
+  await until(() => browser.posted.some((message) => message.type === "browserUpdatePending"));
+  const prior = browser.port.onMessage.listeners.at(-1);
+  browser.port.onDisconnect.fire();
+  prior?.({ type: "browserUpdateReady", version: "1.2.3" });
+  expect(browser.reloads).toBe(0);
+  await expect
+    .poll(
+      () => browser.posted.filter((message) => message.type === "browserUpdatePending").length,
+      {
+        timeout: 4000,
+      },
+    )
+    .toBe(2);
+  browser.port.onMessage.fire({ type: "browserUpdateReady", version: "1.2.3" });
+  expect(browser.reloads).toBe(1);
+});
+
 test("an unpacked worker leaves admission off on the first legacy rollback connection", async () => {
   const browser = new Browser({}, []);
   browser.hostVersion = "0.2.14";
-  browser.manifest = { version: "0.2.15", key: "unpacked" };
+  browser.installType = "development";
+  browser.manifest = { version: "0.2.15" };
   browser.stored = { consentRevision: 1, enabled: true, observation: "standard" };
   await boot(browser);
 
@@ -1930,7 +2003,8 @@ test("an unpacked worker leaves admission off on the first legacy rollback conne
 test("a disconnected rollback request cannot suppress reload on its replacement port", async () => {
   const browser = new Browser({}, []);
   browser.hostVersion = "0.2.14";
-  browser.manifest = { version: "0.2.15", key: "unpacked" };
+  browser.installType = "development";
+  browser.manifest = { version: "0.2.15" };
   browser.stored = { consentRevision: 1, enabled: true, reloadedFor: "0.2.15" };
   const held = deferred();
   browser.reloadStorageHeld = held;
@@ -1978,7 +2052,8 @@ test("generated pin and disconnect orders leave only the current reload eligible
         const trace = `${target}: ${order.join(" then ")}`;
         const browser = new Browser({}, []);
         browser.hostVersion = target;
-        browser.manifest = { version: "0.2.15", key: "unpacked" };
+        browser.installType = "development";
+        browser.manifest = { version: "0.2.15" };
         browser.stored = { consentRevision: 1, enabled: true, reloadedFor: target };
         const gates = { old: deferred(), replacement: deferred() };
         let published = browser.manifest.version;

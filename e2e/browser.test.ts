@@ -3652,18 +3652,23 @@ test("host loss automatically removes an abandoned agent group", async () => {
       }
     }
     expect(ready).toBe(true);
-    await expect.poll(() => abandoned?.isClosed(), { timeout: 25_000 }).toBe(true);
-    expect(
-      await inspector.evaluate(async (id) => {
-        const api = globalThis as unknown as {
-          chrome: { tabGroups: { get(group: number): Promise<unknown> } };
-        };
-        return api.chrome.tabGroups.get(id as number).then(
-          () => true,
-          () => false,
-        );
-      }, group),
-    ).toBe(false);
+    // Chrome closes the site tab before it ungroups the service tab. Wait for both.
+    await expect
+      .poll(
+        async () => {
+          if (!abandoned?.isClosed()) return false;
+          return inspector.evaluate(
+            (id) =>
+              chrome.tabGroups.get(id as number).then(
+                () => false,
+                () => true,
+              ),
+            group,
+          );
+        },
+        { timeout: 25_000 },
+      )
+      .toBe(true);
     await savedGroupRemoved(saved, identity);
     expect(owner.isClosed()).toBe(false);
     expect(owner.url()).toBe(`${origin}/owner`);
@@ -4178,6 +4183,15 @@ test("an updated install asks the unpacked extension to reload", async () => {
   const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
   expect((await cli("status")).body.extension).toBe(manifest.version);
   expect((await cli("update")).body).toEqual({ reload: false, restart: false });
+  const page = await observer.newPage();
+  try {
+    await page.goto(`chrome-extension://${extensionId}/popup.html`);
+    expect(await page.evaluate(async () => (await chrome.management.getSelf()).installType)).toBe(
+      "development",
+    );
+  } finally {
+    await page.close();
+  }
   writeFileSync(manifestPath, JSON.stringify({ ...manifest, version: "9.9.9" }));
   expect((await cli("update")).body).toEqual({ reload: true, restart: false });
   let status: unknown;

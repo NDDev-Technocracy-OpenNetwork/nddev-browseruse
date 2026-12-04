@@ -56,16 +56,7 @@ fn unpacked_id(manifest: &Value) -> Result<String> {
             .as_str()
             .ok_or("unpacked extension key is missing")?,
     )?;
-    let hash = Sha256::digest(key);
-    Ok(hash[..16]
-        .iter()
-        .flat_map(|byte| {
-            [
-                char::from(b'a' + (byte >> 4)),
-                char::from(b'a' + (byte & 15)),
-            ]
-        })
-        .collect())
+    Ok(super::crx::extension_id(&Sha256::digest(key).into()))
 }
 
 fn assemble(root: &Path, output: &Path, version: &str, commit: &str, design: &Value) -> Result {
@@ -102,10 +93,7 @@ fn assemble(root: &Path, output: &Path, version: &str, commit: &str, design: &Va
     // The two stores consume the same engine and permission surface.
     fs::copy(output.join(&chrome), output.join(&edge))?;
     let bytes = fs::read(output.join(&chrome))?;
-    let digest: String = Sha256::digest(&bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let digest = super::hex_digest(&Sha256::digest(&bytes));
     fs::write(
         output.join("SHA256SUMS"),
         format!("{digest}  {chrome}\n{digest}  {edge}\n"),
@@ -150,7 +138,7 @@ fn files(root: &Path, below: &Path, result: &mut Vec<PathBuf>) -> Result {
     Ok(())
 }
 
-fn zip(input: &Path, output: &Path) -> Result {
+pub(super) fn zip(input: &Path, output: &Path) -> Result {
     let mut paths = Vec::new();
     files(input, Path::new(""), &mut paths)?;
     paths.sort();

@@ -12,8 +12,13 @@ use std::{
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
+fn hex_digest(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 mod architecture;
 mod configuration;
+mod crx;
 mod design;
 mod legal;
 mod licenses;
@@ -51,7 +56,14 @@ fn execute() -> Result {
             run(tool("cargo-shear"), &[])?;
             run(
                 tool("cargo-deny"),
-                &["--offline", "--locked", "check", "licenses", "sources"],
+                &[
+                    "--workspace",
+                    "--offline",
+                    "--locked",
+                    "check",
+                    "licenses",
+                    "sources",
+                ],
             )?;
             run(tool("bun"), &["run", "check"])?;
             run("git", &["diff", "--check"])
@@ -132,7 +144,23 @@ fn execute() -> Result {
             let output = std::env::args()
                 .nth(3)
                 .ok_or("release-assemble requires output")?;
-            release::assemble(Path::new(&input), Path::new(&output))
+            let signer = crx::Signer::release(std::io::stdin().lock())?;
+            let feed = std::env::var("NDDEV_BROWSERUSE_CRX_UPDATE_URL").unwrap_or_default();
+            let feed = (!feed.is_empty()).then_some(feed.as_str());
+            release::assemble(Path::new(&input), Path::new(&output), &signer, feed)
+        }
+        "update-xml" => {
+            let mut args = std::env::args().skip(2);
+            let crx = args.next().ok_or("update-xml requires a signed CRX")?;
+            if args.next().as_deref() != Some("--codebase") {
+                return Err("update-xml requires --codebase <HTTPS CRX URL>".into());
+            }
+            let codebase = args.next().ok_or("missing --codebase URL")?;
+            let output = args.next().ok_or("missing update.xml output path")?;
+            if args.next().is_some() {
+                return Err("unexpected update-xml argument".into());
+            }
+            crx::regenerate(Path::new(&crx), &codebase, Path::new(&output))
         }
         "build" => {
             generate()?;

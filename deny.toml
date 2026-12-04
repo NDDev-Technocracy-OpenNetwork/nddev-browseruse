@@ -3,6 +3,11 @@ yanked = "deny"
 [licenses]
 allow = ["Apache-2.0", "MIT", "Unicode-3.0"]
 confidence-threshold = 0.95
+# AWS-LC is linked only into the release tool.
+exceptions = [
+  { crate = "aws-lc-rs", allow = ["ISC"] },
+  { crate = "aws-lc-sys", allow = ["ISC", "BSD-3-Clause"] },
+]
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"

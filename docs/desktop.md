@@ -131,7 +131,9 @@ Check the build, then register the host for the browser you use:
 /absolute/native-packet/bin/nddev-browseruse install --browser chrome --bun /absolute/bun --executor /absolute/native-packet/executor/executor.ts
 ```
 
-Use `chrome-beta` for Chrome Beta. Windows uses `bin/nddev-browseruse.exe`.
+Use `chrome-beta` for Chrome Beta with a separate profile. On macOS, see the
+[Chrome Beta registration table](#managed-chrome-125). Windows uses
+`bin/nddev-browseruse.exe`.
 Compare the source/version with the release's qualification evidence. GitHub artifact
 ZIPs normalize Unix executable permissions; after extracting a macOS/Linux packet,
 restore `chmod +x bin/nddev-browseruse` if the executable bit is absent.
@@ -167,6 +169,91 @@ directory. Keep Chrome's Developer mode enabled for the unpacked build.
 Uploading a store ZIP remains an owner step. The Chrome Web Store build uses the same
 source with the development key omitted. Edge's assigned store ID must also be admitted
 and tested before its release.
+
+### Managed Chrome 125+
+
+The signed CRX uses extension ID `jhoojacnnlnonojgfgkakkllmkcemcjh`.
+Register that origin before applying browser policy.
+
+```sh
+/absolute/native-packet/bin/nddev-browseruse install --browser chrome \
+  --bun /absolute/bun --executor /absolute/native-packet/executor/executor.ts \
+  --extension-id jhoojacnnlnonojgfgkakkllmkcemcjh
+```
+
+On Linux, add the per-ID entry below to the existing mandatory `ExtensionSettings`
+policy in `/etc/opt/chrome/policies/managed/*.json`. For cloud management, Chrome reads
+the optional device enrollment token from
+`/etc/opt/chrome/policies/enrollment/CloudManagementEnrollmentToken`.
+
+```json
+{
+  "ExtensionSettings": {
+    "jhoojacnnlnonojgfgkakkllmkcemcjh": {
+      "installation_mode": "force_installed",
+      "update_url": "https://github.com/NDDev-Technocracy-OpenNetwork/nddev-browseruse/releases/latest/download/update.xml",
+      "override_update_url": true
+    }
+  }
+}
+```
+
+On macOS, choose native-host registration by the Chrome Beta installation's
+profile directory. The app bundle ID identifies the installation.
+
+| Chrome Beta installation | App bundle ID | Profile directory under `~/Library/Application Support/` | `install --browser` |
+|---|---|---|---|
+| Side-by-side | `com.google.Chrome.beta` | `Google/Chrome Beta` | `chrome-beta` |
+| Non-side-by-side | `com.google.Chrome` | `Google/Chrome` | `chrome` |
+
+Both branded Beta installations read macOS enterprise policy from
+`com.google.Chrome`. With MDM, target that policy domain for `ExtensionSettings`
+and the `CloudManagementEnrollmentToken` policy. The device-level enrollment
+file for either installation is `/Library/Google/Chrome/CloudManagementEnrollmentToken`.
+Use that file on a Mac without MDM, then restart the browser to enroll. In the
+Google Admin console, add the extension by ID and custom update URL under
+**Chrome browser → Apps & extensions → Users & browsers** and set **Force install**
+for the enrolled browsers' organizational unit.
+
+See [Chromium's macOS Chrome flavors](https://chromium.googlesource.com/chromium/src/+/HEAD/docs/mac/flavors_of_chrome.md),
+[macOS policy loader selection](https://github.com/chromium/chromium/blob/main/chrome/browser/policy/chrome_browser_policy_connector.cc#L393-L413),
+and [macOS enrollment token lookup](https://github.com/chromium/chromium/blob/main/chrome/browser/policy/browser_dm_token_storage_mac.mm#L53-L68).
+
+Use the XML URL for policy and the versioned HTTPS CRX URL for the XML's
+`codebase`. For a static mirror, serve the CRX bytes as
+`application/x-chrome-extension` and serve XML as `application/xml` from a stable,
+revalidated URL. Put the versioned CRX and its matching native packet in place
+before advancing the XML. Allow anonymous HTTPS downloads, including Chrome's
+query parameters on the XML URL. Verify both assets against the release's
+`SHA256SUMS`. Chrome also verifies the signer and extension ID.
+
+The release embeds the GitHub feed by default. A release administrator can
+supply `NDDEV_BROWSERUSE_CRX_UPDATE_URL` in the signing environment for a different
+embedded HTTPS feed. For an existing CRX, configure policy to override its
+embedded feed and generate XML for the mirror's CRX URL without re-signing:
+
+```sh
+just update-xml /absolute/nddev-browseruse-VERSION.crx \
+  https://downloads.example.com/browseruse/vVERSION/nddev-browseruse-VERSION.crx \
+  /absolute/new/update.xml
+```
+
+Check the applied policy in `chrome://policy`, the installed ID and version in
+`chrome://extensions`, and the native handshake with `nddev-browseruse status`.
+Chrome installs and updates the extension with Developer Mode off. A fresh
+managed installation has separate extension storage and requires the owner's
+consent before control starts. For migration from the unpacked ID, drain the
+old sessions before switching and accept the disclosure in the managed popup.
+
+A staged Chrome update pauses new session admission while existing sessions can
+finish and close. The extension reloads after the host acknowledges the drain.
+If an older host cannot acknowledge, close active sessions and update the native
+host or restart Chrome to apply the staged extension. For rollback, publish the
+corrected package at a higher Chrome extension version.
+
+See [Chrome self-hosted extension updates](https://developer.chrome.com/docs/extensions/how-to/distribute/host-on-linux),
+[Chrome Enterprise Core enrollment](https://support.google.com/chrome/a/answer/9301891), and
+[force installation by ID and custom URL](https://support.google.com/chrome/a/answer/6177447).
 
 ## Versions
 

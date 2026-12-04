@@ -181,6 +181,71 @@ async fn reload_and_session_admission_cannot_overlap() {
 }
 
 #[tokio::test]
+async fn browser_update_fences_new_sessions_and_waits_for_verified_release() {
+    let (mut host, mut queue, root) = fixture();
+    let manifest = root.path().join("manifest.json");
+    std::fs::write(&manifest, br#"{"version":"0.0.2"}"#).unwrap();
+    Arc::get_mut(&mut host).unwrap().installed = Some(manifest);
+    host.on_extension(json!({
+        "type": "hello", "enabled": true, "version": "0.0.1", "contract": CONTRACT,
+        "fixedFolderReload": false
+    }));
+    assert_eq!(message(&mut queue).await["type"], "features");
+    assert!(queue.try_recv().is_err());
+    assert!(matches!(
+        host.handle(Request::Update).await,
+        Reply::Updated {
+            reload: false,
+            restart: false
+        }
+    ));
+
+    let session = host.create_owned("existing").unwrap();
+    let _client = opened_client(&host, &session, 1);
+    host.on_extension(json!({"type":"browserUpdatePending", "version":"0.0.3"}));
+    assert!(matches!(host.create_owned("new"), Err(Refusal::Busy)));
+    let Ok(mut work) = host.session_work_kind("existing", 1, WorkKind::Cdp) else {
+        panic!("the pending update interrupted admitted work");
+    };
+    work.settle();
+    drop(work);
+    assert!(queue.try_recv().is_err());
+
+    let closing = {
+        let host = host.clone();
+        tokio::spawn(async move {
+            host.handle(Request::CloseOwned {
+                session,
+                close_tabs: false,
+            })
+            .await
+        })
+    };
+    let release = message(&mut queue).await;
+    assert_eq!(release["type"], "release");
+    host.browser_update_ready(&mut host.state());
+    assert!(queue.try_recv().is_err());
+    answer(&host, &release);
+    assert!(matches!(closing.await.unwrap(), Reply::Closed));
+    host.browser_update_ready(&mut host.state());
+    assert_eq!(
+        message(&mut queue).await,
+        json!({"type":"browserUpdateReady", "version":"0.0.3"})
+    );
+
+    host.on_extension(json!({"type":"reloadSkipped", "version":"0.0.3"}));
+    host.on_extension(json!({"type":"browserUpdatePending", "version":"0.0.3"}));
+    assert!(matches!(host.create_owned("new"), Err(Refusal::Busy)));
+    assert!(queue.try_recv().is_err());
+    host.on_extension(json!({"type":"browserUpdatePending", "version":"0.0.4"}));
+    assert_eq!(
+        message(&mut queue).await,
+        json!({"type":"browserUpdateReady", "version":"0.0.4"})
+    );
+    host.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn an_incumbent_worker_reloads_under_the_admission_gate() {
     let (mut host, mut queue, root) = fixture();
     let manifest = root.path().join("manifest.json");
