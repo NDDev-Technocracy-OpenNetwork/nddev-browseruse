@@ -3652,18 +3652,20 @@ test("host loss automatically removes an abandoned agent group", async () => {
       }
     }
     expect(ready).toBe(true);
-    await expect.poll(() => abandoned?.isClosed(), { timeout: 25_000 }).toBe(true);
-    expect(
-      await inspector.evaluate(async (id) => {
-        const api = globalThis as unknown as {
-          chrome: { tabGroups: { get(group: number): Promise<unknown> } };
-        };
-        return api.chrome.tabGroups.get(id as number).then(
-          () => true,
-          () => false,
+    // Chrome closes the site tab before it ungroups the service tab. Wait for both.
+    await expect
+      .poll(async () => {
+        if (!abandoned?.isClosed()) return false;
+        return inspector.evaluate(
+          (id) =>
+            chrome.tabGroups.get(id as number).then(
+              () => false,
+              () => true,
+            ),
+          group,
         );
-      }, group),
-    ).toBe(false);
+      }, { timeout: 25_000 })
+      .toBe(true);
     await savedGroupRemoved(saved, identity);
     expect(owner.isClosed()).toBe(false);
     expect(owner.url()).toBe(`${origin}/owner`);
