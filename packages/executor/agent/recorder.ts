@@ -13,7 +13,7 @@ import { secretField } from "./secret-field";
 import { executorSettings } from "./settings";
 
 const limits = executorSettings.recorder;
-const TOASTS = "__ndsRecorderToast";
+const TOASTS = "__nddevRecorderToast";
 
 // Playwright 1.64 reports the action itself, with an aria snapshot of the page at that moment.
 type Action = {
@@ -95,7 +95,7 @@ function accepts(r: Recording): boolean {
   return current === r && r.accepting && valid(r);
 }
 function capture(request: CaptureRequest): Promise<CaptureReply | undefined> {
-  return hostCommand<CaptureReply>("NDS.capture", request);
+  return hostCommand<CaptureReply>("NDDev.capture", request);
 }
 
 onObservation(() => {
@@ -110,8 +110,8 @@ onObservation(() => {
 // Runs in the page: reports the text of live regions (alerts, status messages, toasts) once each.
 function toasts(binding: string): void {
   const page = window as unknown as Record<string, unknown>;
-  if (page.__ndsToasts) return;
-  page.__ndsToasts = true;
+  if (page.__nddevToasts) return;
+  page.__nddevToasts = true;
   const said = new WeakMap<Element, string>();
   new MutationObserver((mutations) => {
     for (const mutation of mutations) {
@@ -530,7 +530,7 @@ type Lines = { lines?: string[]; error?: string };
 
 async function ask(frame: boolean, words: string[]): Promise<string[]> {
   if (current) await flush();
-  const answer = await hostCommand<Lines>("NDS.recording", { frame, words });
+  const answer = await hostCommand<Lines>("NDDev.recording", { frame, words });
   if (!answer?.lines) {
     throw new Error(
       answer?.error === "not_found"

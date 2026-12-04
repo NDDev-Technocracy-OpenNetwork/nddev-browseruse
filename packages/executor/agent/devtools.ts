@@ -246,17 +246,17 @@ type Rule = {
 
 /** The CSS rules that apply to an element, like the Styles panel, each with its source. */
 export async function getStylesForLocator({ locator, cdp }: { locator: Locator; cdp: CDPSession }) {
-  const marker = `nds-styles-${Date.now()}`;
+  const marker = `nddev-styles-${Date.now()}`;
   await locator
     .first()
-    .evaluate((element, marker) => element.setAttribute("data-nds-styles", marker), marker);
+    .evaluate((element, marker) => element.setAttribute("data-nddev-styles", marker), marker);
   try {
     await cdp.send("DOM.enable");
     await cdp.send("CSS.enable");
     const { root } = await cdp.send("DOM.getDocument", { depth: 0 });
     const { nodeId } = await cdp.send("DOM.querySelector", {
       nodeId: root.nodeId,
-      selector: `[data-nds-styles="${marker}"]`,
+      selector: `[data-nddev-styles="${marker}"]`,
     });
     const matched = await cdp.send("CSS.getMatchedStylesForNode", { nodeId });
     const rules: Rule[] = (matched.matchedCSSRules ?? []).map(({ rule }) => ({
@@ -276,7 +276,7 @@ export async function getStylesForLocator({ locator, cdp }: { locator: Locator; 
   } finally {
     await locator
       .first()
-      .evaluate((element) => element.removeAttribute("data-nds-styles"))
+      .evaluate((element) => element.removeAttribute("data-nddev-styles"))
       .catch(() => {});
   }
 }

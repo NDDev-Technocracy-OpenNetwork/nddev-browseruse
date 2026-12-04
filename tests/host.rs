@@ -30,7 +30,7 @@ impl Fixture {
         let base = std::env::temp_dir();
         Self {
             root: tempfile::Builder::new()
-                .prefix("nds-bu-host-")
+                .prefix("nddev-bu-host-")
                 .tempdir_in(base)
                 .unwrap(),
         }
@@ -46,7 +46,7 @@ impl Fixture {
         } else {
             self.root.path().join("config")
         };
-        base.join("nds-browser-use")
+        base.join("nddev-browseruse")
     }
 
     /// This host's session areas: under the state directory, named by its runtime directory.
@@ -62,7 +62,7 @@ impl Fixture {
         } else {
             self.root.path().join("state")
         };
-        state.join("nds-browser-use").join("sessions").join(key)
+        state.join("nddev-browseruse").join("sessions").join(key)
     }
 
     fn command(&self, arguments: &[&str]) -> Command {
@@ -72,9 +72,9 @@ impl Fixture {
             .env("XDG_CONFIG_HOME", self.root.path().join("config"))
             .env("XDG_STATE_HOME", self.root.path().join("state"))
             .env("LOCALAPPDATA", self.root.path())
-            .env("NDS_BROWSER_USE_RUNTIME_DIR", "")
-            .env("NDS_BROWSER_DEVICE", "")
-            .env("NDS_BROWSER_PHONE", "")
+            .env("NDDEV_BROWSERUSE_RUNTIME_DIR", "")
+            .env("NDDEV_BROWSERUSE_DEVICE", "")
+            .env("NDDEV_BROWSERUSE_PHONE", "")
             .env("ADB_SERVER_SOCKET", "")
             .env("ANDROID_ADB_SERVER_PORT", "")
             .stdin(Stdio::piped())
@@ -112,7 +112,7 @@ impl Fixture {
     fn install(&self) {
         let executor = self.root.path().join("executor.ts");
         std::fs::write(&executor, b"").unwrap();
-        let config = self.root.path().join("nds-browser-use");
+        let config = self.root.path().join("nddev-browseruse");
         std::fs::create_dir_all(&config).unwrap();
         let host = serde_json::json!({ "bun": HOST, "executor": executor });
         std::fs::write(config.join("host.json"), host.to_string()).unwrap();
@@ -256,9 +256,9 @@ fn legacy_routing_is_refused_and_invalid_config_keeps_the_previous_values() {
     assert_eq!(invalid.status.code(), Some(2));
     assert_eq!(std::fs::read(common).unwrap(), before);
     for name in [
-        "NDS_BROWSER_DEVICE",
-        "NDS_BROWSER_PHONE",
-        "NDS_BROWSER_USE_RUNTIME_DIR",
+        "NDDEV_BROWSERUSE_DEVICE",
+        "NDDEV_BROWSERUSE_PHONE",
+        "NDDEV_BROWSERUSE_RUNTIME_DIR",
     ] {
         let output = fixture
             .command(&["status"])
@@ -536,7 +536,7 @@ fn version_reports_the_local_binary_without_reading_device_state_or_starting_a_h
     let fixture = Fixture::new();
     let output = fixture
         .command(&["--version"])
-        .env("NDS_BROWSER_DEVICE", "unconfigured-fixture")
+        .env("NDDEV_BROWSERUSE_DEVICE", "unconfigured-fixture")
         .output()
         .unwrap();
     assert!(output.status.success());

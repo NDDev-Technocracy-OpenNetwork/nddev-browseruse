@@ -328,7 +328,7 @@ class Browser {
           if (method === "Runtime.evaluate" && params?.expression) {
             this.evaluated.push(params.expression);
             this.worlds.push(params.contextId);
-            if (params.expression.includes('setAttribute("data-nds-pin"')) {
+            if (params.expression.includes('setAttribute("data-nddev-pin"')) {
               return { result: { value: 1 } };
             }
           }
@@ -851,7 +851,7 @@ test("a capture stylesheet is removed from its original document on success and 
   expect(styles).toHaveLength(2);
   expect(styles[0]?.target).toEqual({ tabId: 1, documentIds: ["document-1"] });
   expect(styles[0]?.css).not.toBe(styles[1]?.css);
-  expect(browser.evaluated.some((script) => script.includes("nds-screenshot-style"))).toBe(false);
+  expect(browser.evaluated.some((script) => script.includes("nddev-screenshot-style"))).toBe(false);
 });
 
 test("a tab taken back during capture preparation receives no screenshot and loses only its own stylesheet", async () => {
@@ -986,25 +986,25 @@ test("the owner pins an element only in an agent tab", async () => {
   // Attaching installs the listener that remembers the element of a right-click, in the worker's
   // isolated world, which the page cannot see.
   const listener = browser.evaluated.findIndex((expression) =>
-    expression.includes("__ndsContextTarget"),
+    expression.includes("__nddevContextTarget"),
   );
   expect(listener).toBeGreaterThanOrEqual(0);
   expect(browser.worlds[listener]).toBe(7);
-  browser.menu.fire({ menuItemId: "nds-pin" }, { id: 1 });
+  browser.menu.fire({ menuItemId: "nddev-pin" }, { id: 1 });
   await until(() => browser.notifications.find((note) => note.id === "pin:1"));
   expect(browser.notifications.find((note) => note.id === "pin:1")?.message).toBe(
-    "Pinned as ndsPinnedElem1.",
+    "Pinned as nddevPinnedElem1.",
   );
   // A tab outside every agent group is never evaluated; the owner learns why.
-  browser.menu.fire({ menuItemId: "nds-pin" }, { id: 9 });
+  browser.menu.fire({ menuItemId: "nddev-pin" }, { id: 9 });
   await until(() => browser.notifications.find((note) => note.id === "pin:9"));
   expect(browser.notifications.find((note) => note.id === "pin:9")?.message).toContain(
-    "Only tabs in an NDS agent group",
+    "Only tabs in an agent group",
   );
   // Only the pin itself reaches the page's own world, by its one name.
-  const named = browser.evaluated.filter((expression) => expression.includes("ndsPinnedElem"));
+  const named = browser.evaluated.filter((expression) => expression.includes("nddevPinnedElem"));
   expect(named).toEqual([
-    `globalThis.ndsPinnedElem1 = document.querySelector('[data-nds-pin="1"]')`,
+    `globalThis.nddevPinnedElem1 = document.querySelector('[data-nddev-pin="1"]')`,
   ]);
   expect(browser.worlds[browser.evaluated.indexOf(named[0] ?? "")]).toBeUndefined();
 });
@@ -1020,7 +1020,7 @@ test("an owner notification ends with the agent's hold on its tab", async () => 
       type: "cdp",
       group: "p",
       tab,
-      method: "NDS.notifyOwner",
+      method: "NDDev.notifyOwner",
       params: { reason: "Pass it" },
     })();
   expect(await notify(1)).toMatchObject({ result: { notification: "owner:1" } });
@@ -1039,13 +1039,13 @@ test("an owner notification opens its tab, its group and its window", async () =
   const { browser, send } = await worker({ p: P }, [[1, P]]);
   await send({ type: "claim", group: "p" })();
   browser.focus.length = 0;
-  await send({ type: "cdp", group: "p", tab: 1, method: "NDS.notifyOwner", params: {} })();
+  await send({ type: "cdp", group: "p", tab: 1, method: "NDDev.notifyOwner", params: {} })();
   browser.notificationClicked.fire("owner:1");
   await until(() => browser.focus.includes("window 1"));
   expect(browser.focus).toEqual([`group ${P}`, "tab 1", "window 1"]);
   expect(browser.shown.has("owner:1")).toBe(false);
   // Its button does the same; a notification for a tab that is gone opens nothing.
-  await send({ type: "cdp", group: "p", tab: 1, method: "NDS.notifyOwner", params: {} })();
+  await send({ type: "cdp", group: "p", tab: 1, method: "NDDev.notifyOwner", params: {} })();
   browser.focus.length = 0;
   browser.notificationButton.fire("owner:1", 0);
   await until(() => browser.focus.includes("window 1"));

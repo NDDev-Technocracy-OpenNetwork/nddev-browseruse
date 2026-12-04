@@ -1,5 +1,5 @@
 // Real-browser acceptance for ADR 0015. It launches an isolated Chrome for
-// Testing profile with the unpacked NDS extension, registers the built host
+// Testing profile with the unpacked nddev-browseruse extension, registers the built host
 // for that profile only and drives the agent CLI against a local fixture.
 // A separate Playwright pipe connection observes the browser independently.
 
@@ -27,17 +27,17 @@ import { launchFixture } from "./launch.js";
 
 const windows = process.platform === "win32";
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const chromeExecutable = required("NDS_TEST_CHROME");
-const binary = required("NDS_TEST_HOST");
+const chromeExecutable = required("NDDEV_BROWSERUSE_TEST_CHROME");
+const binary = required("NDDEV_BROWSERUSE_TEST_HOST");
 const extensionSource =
-  process.env.NDS_TEST_EXTENSION ?? join(repository, "packages/desktop/extension");
+  process.env.NDDEV_BROWSERUSE_TEST_EXTENSION ?? join(repository, "packages/desktop/extension");
 const executorSource =
-  process.env.NDS_TEST_EXECUTOR ?? join(repository, "packages/executor/executor.ts");
+  process.env.NDDEV_BROWSERUSE_TEST_EXECUTOR ?? join(repository, "packages/executor/executor.ts");
 const root = mkdtempSync(join(tmpdir(), "nddev-browseruse-acceptance-"));
 // Socket paths must fit sun_path; the run's own directory keeps it isolated. On Windows the
 // temporary directory lies in the user's local application data, as the host requires.
 const runtime = mkdtempSync(
-  join(windows ? tmpdir() : (process.env.XDG_RUNTIME_DIR ?? "/tmp"), "nds-bu-"),
+  join(windows ? tmpdir() : (process.env.XDG_RUNTIME_DIR ?? "/tmp"), "nddev-bu-"),
 );
 // Executors name the CDP socket in their endpoint; on Windows the host hands them the
 // drive-less path.
@@ -51,8 +51,8 @@ const cdpEndpoint = windows
 // runtime directory (runtime::sessions_directory).
 function area(project: string): string {
   const state = windows
-    ? join(process.env.LOCALAPPDATA ?? "", "nds-browser-use")
-    : join(root, "state", "nds-browser-use");
+    ? join(process.env.LOCALAPPDATA ?? "", "nddev-browseruse")
+    : join(root, "state", "nddev-browseruse");
   const key = createHash("sha256").update(runtime).digest("hex").slice(0, 16);
   return join(state, "sessions", key, project);
 }
@@ -71,9 +71,9 @@ const env: Record<string, string> = {
   ...(process.env as Record<string, string>),
   XDG_CONFIG_HOME: join(root, "config"),
   XDG_STATE_HOME: join(root, "state"),
-  NDS_BROWSER_DEVICE: "",
-  NDS_BROWSER_PHONE: "",
-  NDS_BROWSER_USE_RUNTIME_DIR: "",
+  NDDEV_BROWSERUSE_DEVICE: "",
+  NDDEV_BROWSERUSE_PHONE: "",
+  NDDEV_BROWSERUSE_RUNTIME_DIR: "",
   ADB_SERVER_SOCKET: "",
   ANDROID_ADB_SERVER_PORT: "",
 };
@@ -126,7 +126,10 @@ async function cli(...args: string[]): Promise<Result> {
   const text = await new Response(child.stdout).text();
   const result = { code: await child.exited, body: JSON.parse(text) as Record<string, unknown> };
   // CI diagnostics: only the stable error code and message, never agent code or page data.
-  if (process.env.NDS_E2E_DIAGNOSTICS === "1" && typeof result.body.error === "string") {
+  if (
+    process.env.NDDEV_BROWSERUSE_E2E_DIAGNOSTICS === "1" &&
+    typeof result.body.error === "string"
+  ) {
     console.error(`cli ${args[0]} refused: ${result.body.error} (${result.body.message})`);
   }
   return result;
@@ -221,9 +224,9 @@ function processes(pattern: string): number[] {
           "-NoProfile",
           "-NonInteractive",
           "-Command",
-          "Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.Contains($env:NDS_E2E_PATTERN) } | ForEach-Object { $_.ProcessId }",
+          "Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.Contains($env:NDDEV_BROWSERUSE_E2E_PATTERN) } | ForEach-Object { $_.ProcessId }",
         ],
-        { env: { ...process.env, NDS_E2E_PATTERN: pattern } },
+        { env: { ...process.env, NDDEV_BROWSERUSE_E2E_PATTERN: pattern } },
       )
     : Bun.spawnSync(["pgrep", "-f", pattern]);
   return found.stdout.toString().trim().split(/\r?\n/).filter(Boolean).map(Number);
@@ -332,7 +335,7 @@ beforeAll(async () => {
           },
         });
       if (path === "/files/bytes") {
-        return request.headers.get("cookie")?.includes("nds-e2e=1")
+        return request.headers.get("cookie")?.includes("nddev-e2e=1")
           ? attachment(
               Uint8Array.from({ length: 1024 }, (_, index) => index % 256),
               "bytes.bin",
@@ -402,7 +405,7 @@ beforeAll(async () => {
         "/refs": `<title>Refs</title><section id="first"><button onclick="out.textContent = 'first'">Save</button></section><section id="second"><button onclick="out.textContent = 'second'">Save</button></section><span id="out"></span><iframe id="same" src="/inner"></iframe>`,
         // A page for Markdown: its main part with code, a table, hidden parts, a box-less wrapper,
         // a shadow root with a slot and a footnote mark; navigation and buttons around it.
-        "/markdown": `<title>Fixture docs</title><nav><a href="/">Board</a></nav><main><article><header><h1>Install</h1><p>By the docs team</p></header><p>Run <code>bun add nds</code> as the <a href="/docs">docs</a> say.<sup><a href="#note-1">[1]</a></sup></p><pre><code class="language-js">const a = 1;\nconsole.log(a);</code></pre><table><thead><tr><th>Name</th><th>Value</th></tr></thead><tbody><tr><td>port</td><td>8080</td></tr></tbody></table><div style="display: contents"><p>CONTENTS-TEXT</p></div><p style="display: none">HIDDEN-TEXT</p><p aria-hidden="true">ARIA-HIDDEN</p><nds-card><span>SLOTTED-TEXT</span></nds-card><section id="part"><h2>Part</h2><p>Only this part.</p></section><button>Add card</button></article></main><footer>Page footer</footer><script>customElements.define("nds-card", class extends HTMLElement { constructor() { super(); this.attachShadow({ mode: "open" }).innerHTML = "<p>SHADOW-TEXT</p><slot></slot>"; } });</script>`,
+        "/markdown": `<title>Fixture docs</title><nav><a href="/">Board</a></nav><main><article><header><h1>Install</h1><p>By the docs team</p></header><p>Run <code>bun add example</code> as the <a href="/docs">docs</a> say.<sup><a href="#note-1">[1]</a></sup></p><pre><code class="language-js">const a = 1;\nconsole.log(a);</code></pre><table><thead><tr><th>Name</th><th>Value</th></tr></thead><tbody><tr><td>port</td><td>8080</td></tr></tbody></table><div style="display: contents"><p>CONTENTS-TEXT</p></div><p style="display: none">HIDDEN-TEXT</p><p aria-hidden="true">ARIA-HIDDEN</p><nddev-card><span>SLOTTED-TEXT</span></nddev-card><section id="part"><h2>Part</h2><p>Only this part.</p></section><button>Add card</button></article></main><footer>Page footer</footer><script>customElements.define("nddev-card", class extends HTMLElement { constructor() { super(); this.attachShadow({ mode: "open" }).innerHTML = "<p>SHADOW-TEXT</p><slot></slot>"; } });</script>`,
         // A table keeps a row per line.
         "/listing": `<title>Fixture listing</title><table>${Array.from({ length: 30 }, (_, n) => `<tr><td>Row ${n + 1}</td><td><a href="/item/${n + 1}">Item ${n + 1}</a></td><td>${n + 1} points</td></tr>`).join("")}</table>`,
         "/article": `<title>Fixture article</title><style>p { color: black }</style><script>window.unused = 1</script><nav><a href="/">Home</a></nav><article><h1>Fixture heading</h1><p>First. This paragraph is the main content of the fixture article and is long enough for Readability. This paragraph is the main content of the fixture article and is long enough for Readability. This paragraph is the main content of the fixture article and is long enough for Readability. This paragraph is the main content of the fixture article and is long enough for Readability. </p><p>Second. This paragraph is the main content of the fixture article and is long enough for Readability. This paragraph is the main content of the fixture article and is long enough for Readability. This paragraph is the main content of the fixture article and is long enough for Readability. This paragraph is the main content of the fixture article and is long enough for Readability. </p><ul><li>One point</li><li>Two points</li></ul><button id="go">Go</button></article>`,
@@ -423,7 +426,7 @@ beforeAll(async () => {
         // check a person passes; the test routes both vendors' frames.
         "/check": `<iframe src="https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b/turnstile/if/ov2/av0/rcv0/0/e2e/0x4AAAAAAA/auto/normal" width="300" height="65"></iframe><iframe src="https://www.google.com/recaptcha/api2/anchor?ar=1&k=e2e&size=invisible" width="256" height="60"></iframe><input type="hidden" name="cf-turnstile-response" value="">`,
         // WebAuthn needs a domain RP ID; localhost is a secure context.
-        "/passkey": `<button id="register" onclick="navigator.credentials.create({ publicKey: { rp: { name: 'NDS', id: 'localhost' }, user: { id: new Uint8Array(16), name: 'agent', displayName: 'Agent' }, challenge: new Uint8Array(32), pubKeyCredParams: [{ type: 'public-key', alg: -7 }], authenticatorSelection: { residentKey: 'required', userVerification: 'required' } } }).then(() => (outcome.textContent = 'registered'), (e) => (outcome.textContent = e.name))">Register</button><button id="signin" onclick="navigator.credentials.get({ publicKey: { rpId: 'localhost', challenge: new Uint8Array(32), userVerification: 'required' } }).then(() => (outcome.textContent = 'signed-in'), (e) => (outcome.textContent = e.name))">Sign in</button><span id="outcome"></span>`,
+        "/passkey": `<button id="register" onclick="navigator.credentials.create({ publicKey: { rp: { name: 'Example', id: 'localhost' }, user: { id: new Uint8Array(16), name: 'agent', displayName: 'Agent' }, challenge: new Uint8Array(32), pubKeyCredParams: [{ type: 'public-key', alg: -7 }], authenticatorSelection: { residentKey: 'required', userVerification: 'required' } } }).then(() => (outcome.textContent = 'registered'), (e) => (outcome.textContent = e.name))">Register</button><button id="signin" onclick="navigator.credentials.get({ publicKey: { rpId: 'localhost', challenge: new Uint8Array(32), userVerification: 'required' } }).then(() => (outcome.textContent = 'signed-in'), (e) => (outcome.textContent = e.name))">Sign in</button><span id="outcome"></span>`,
       };
       const body = page[path];
       return body === undefined
@@ -535,10 +538,10 @@ beforeAll(async () => {
       } finally {
         await consent.evaluate(() => document.body.style.removeProperty("font-family"));
       }
-      if (process.env.NDS_E2E_SHOTS)
-        await consent
-          .locator("body")
-          .screenshot({ path: join(process.env.NDS_E2E_SHOTS, `consent-${language}.png`) });
+      if (process.env.NDDEV_BROWSERUSE_E2E_SHOTS)
+        await consent.locator("body").screenshot({
+          path: join(process.env.NDDEV_BROWSERUSE_E2E_SHOTS, `consent-${language}.png`),
+        });
     }
     await consent.locator("select[data-language]").selectOption("en");
     await consent.locator('[data-consent-profile="full"]').click();
@@ -560,7 +563,7 @@ beforeAll(async () => {
 function launchObserver(restore = false): Promise<BrowserContext> {
   return launchFixture(profile, {
     executablePath: chromeExecutable,
-    headless: process.env.NDS_TEST_HEADED !== "1",
+    headless: process.env.NDDEV_BROWSERUSE_TEST_HEADED !== "1",
     env,
     // The owner's browser keeps the back-forward cache; Playwright turns it off by default.
     ignoreDefaultArgs: ["--disable-back-forward-cache", "--disable-sync"],
@@ -573,7 +576,7 @@ function launchObserver(restore = false): Promise<BrowserContext> {
       `--disable-extensions-except=${installed},${foreign}`,
       `--load-extension=${installed},${foreign}`,
       ...(restore ? ["--restore-last-session"] : []),
-      ...(process.env.NDS_E2E_DIAGNOSTICS === "1" ? ["--enable-logging=stderr"] : []),
+      ...(process.env.NDDEV_BROWSERUSE_E2E_DIAGNOSTICS === "1" ? ["--enable-logging=stderr"] : []),
     ],
   });
 }
@@ -583,7 +586,7 @@ afterAll(async () => {
   await observer?.close().catch(() => undefined);
   fixture?.stop(true);
   // CI diagnostics: the host log carries event names and outcomes only, never page data.
-  if (process.env.NDS_E2E_DIAGNOSTICS === "1" && existsSync(hostLog)) {
+  if (process.env.NDDEV_BROWSERUSE_E2E_DIAGNOSTICS === "1" && existsSync(hostLog)) {
     console.error(`host log:\n${readFileSync(hostLog, "utf8")}`);
   }
   rmSync(runtime, { recursive: true, force: true });
@@ -647,7 +650,7 @@ test("two automation extensions keep wheel and capture responsive in separate gr
     }, tab);
   let during: Awaited<ReturnType<typeof probe>> | { error: string } = { error: "not_run" };
   try {
-    // A second automation extension can keep a live preview while NDS wakes its own tab.
+    // A second automation extension can keep a live preview while the agent wakes its own tab.
     await controller.evaluate(async (tab) => {
       chrome.debugger.onEvent.addListener((source, method, params) => {
         if (source.tabId === tab && method === "Page.screencastFrame" && params) {
@@ -703,7 +706,7 @@ test("two automation extensions keep wheel and capture responsive in separate gr
       JSON.stringify(
         {
           browser: observer.browser()?.version(),
-          headed: process.env.NDS_TEST_HEADED === "1",
+          headed: process.env.NDDEV_BROWSERUSE_TEST_HEADED === "1",
           peerPreview: true,
           extension: build.extension,
           host: { version: host?.version, commit: host?.commit },
@@ -969,14 +972,14 @@ test("the agent answers JavaScript dialogs", async () => {
 
 test("keyboard input and file uploads reach the page", async () => {
   const upload = join(area("acceptance"), "upload.txt");
-  writeFileSync(upload, "nds");
+  writeFileSync(upload, "example");
   const result = await run(
     "acceptance",
     `const page = await context.newPage(); await page.goto("${origin}/form"); await page.locator("#text").pressSequentially("typed"); await page.setInputFiles("#file", ${JSON.stringify(upload)}); return [await page.locator("#echo").textContent(), await page.locator("#picked").textContent()].join(" ")`,
     "--timeout",
     "20000",
   );
-  expect(result.body.value).toBe("typed upload.txt:3");
+  expect(result.body.value).toBe("typed upload.txt:7");
 });
 
 test("network interception and cross-origin frames work in agent tabs", async () => {
@@ -1234,7 +1237,7 @@ async function content(): Promise<void> {
   const docs = String(seen.docs);
   expect(docs).toContain("# Install");
   expect(docs).toContain("By the docs team");
-  expect(docs).toContain("Run `bun add nds` as the docs say.");
+  expect(docs).toContain("Run `bun add example` as the docs say.");
   expect(docs).toContain("```js\nconst a = 1;\nconsole.log(a);\n```");
   expect(docs).toContain("| Name | Value |");
   expect(docs).toContain("| port | 8080 |");
@@ -1502,7 +1505,7 @@ async function recorded(): Promise<void> {
   );
   if (started.body.value !== "true") console.error("RECORDING", JSON.stringify(started.body));
   expect(started.body.value).toBe("true");
-  expect(await (await observed("/?recording"))?.locator("#nds-ghost-cursor").count()).toBe(1);
+  expect(await (await observed("/?recording"))?.locator("#nddev-ghost-cursor").count()).toBe(1);
   const stopped = await run(
     "recording",
     `await state.page.click("#inc"); await state.page.waitForTimeout(600);
@@ -1924,9 +1927,9 @@ test("screenshots leave the ghost cursor out and a bare page says how to get one
      await ghostCursor.show({ page, style: "dot" });
      await page.mouse.move(30, 330);
      await page.waitForTimeout(400);
-     const shown = await page.evaluate(() => getComputedStyle(document.getElementById("nds-ghost-cursor")).display);
+     const shown = await page.evaluate(() => getComputedStyle(document.getElementById("nddev-ghost-cursor")).display);
      const withCursor = await page.screenshot({ clip, type: "jpeg", quality: 100 });
-     const after = await page.evaluate(() => [Boolean(document.getElementById("nds-ghost-cursor")), Boolean(document.getElementById("nds-screenshot-style"))]);
+     const after = await page.evaluate(() => [Boolean(document.getElementById("nddev-ghost-cursor")), Boolean(document.getElementById("nddev-screenshot-style"))]);
      await ghostCursor.hide({ page });
      await page.close();
      return JSON.stringify({ shown, same: plain.equals(withCursor), after })`,
@@ -1948,9 +1951,9 @@ test("the ghost cursor shows agent mouse actions until the agent hides it", asyn
   const result = await run(
     "acceptance",
     `const page = await context.newPage(); await page.goto("${origin}/");
-     const cursor = () => page.evaluate(() => { const host = document.getElementById("nds-ghost-cursor"); return host === null ? "none" : typeof host.stop === "function" ? "executor" : "extension"; });
+     const cursor = () => page.evaluate(() => { const host = document.getElementById("nddev-ghost-cursor"); return host === null ? "none" : typeof host.stop === "function" ? "executor" : "extension"; });
      // The extension's scripts live in their own world: the page sees none of their names.
-     const hidden = await page.evaluate(() => ["__ndsContext", "__ndsContextTarget", "__ndsPins", "__ndsCursorOff"].filter((name) => name in globalThis));
+     const hidden = await page.evaluate(() => ["__nddevContext", "__nddevContextTarget", "__nddevPins", "__nddevCursorOff"].filter((name) => name in globalThis));
      const before = await cursor();
      await page.click("#inc");
      await page.waitForTimeout(300);
@@ -2030,22 +2033,22 @@ test("agent code loads modules and lists the elements the owner pinned", async (
     const result = await run(
       "pins",
       `// The extension remembers the right-click in its own world, which the page cannot see.
-       const visible = await state.page.evaluate(() => "__ndsContextTarget" in globalThis);
-       await state.page.evaluate(() => { const target = document.getElementById("save"); target.setAttribute("data-nds-pin", "1"); globalThis.ndsPinnedElem1 = target; });
+       const visible = await state.page.evaluate(() => "__nddevContextTarget" in globalThis);
+       await state.page.evaluate(() => { const target = document.getElementById("save"); target.setAttribute("data-nddev-pin", "1"); globalThis.nddevPinnedElem1 = target; });
        return JSON.stringify({ visible, pinned: await pinnedElements({ page: state.page }) })`,
     );
     const seen = JSON.parse(String(result.body.value)) as { visible: boolean; pinned: string };
     expect(seen.visible).toBe(false);
     const inspected = await run(
       "pins",
-      `state.page = undefined; const found = await inspectPinnedElement(${JSON.stringify(`${origin}/helpers?pins`)}, "globalThis.ndsPinnedElem1"); return JSON.stringify({ html: found.outerHTML, page: state.page?.url() })`,
+      `state.page = undefined; const found = await inspectPinnedElement(${JSON.stringify(`${origin}/helpers?pins`)}, "globalThis.nddevPinnedElem1"); return JSON.stringify({ html: found.outerHTML, page: state.page?.url() })`,
     );
     expect(JSON.parse(String(inspected.body.value))).toEqual({
-      html: '<button id="save" onclick="this.textContent = \'Saved\'" data-nds-pin="1">Save</button>',
+      html: '<button id="save" onclick="this.textContent = \'Saved\'" data-nddev-pin="1">Save</button>',
       page: `${origin}/helpers?pins`,
     });
     expect(seen.pinned).toBe(
-      'ndsPinnedElem1: locator("[data-nds-pin=\\"1\\"]") = getByRole("button", { name: "Save", exact: true })',
+      'nddevPinnedElem1: locator("[data-nddev-pin=\\"1\\"]") = getByRole("button", { name: "Save", exact: true })',
     );
   } finally {
     await cli("session", "close", "pins", "--close-tabs");
@@ -2520,7 +2523,7 @@ test("an agent tab's download is the agent's file", async () => {
     "acceptance",
     `const fs = require("node:fs");
      const page = await context.newPage(); await page.goto("${origin}/files");
-     await page.evaluate(() => { document.cookie = "nds-e2e=1; path=/"; });
+     await page.evaluate(() => { document.cookie = "nddev-e2e=1; path=/"; });
      ${get}
      const bytes = await get("#bytes"), moved = await get("#moved"), made = await get("#blob");
      await Promise.all([bytes, moved, made].map((download) => download.path()));
@@ -2686,7 +2689,7 @@ test("a response started before Off cannot be collected after Full is enabled ag
         await run(
           project,
           `const policySession = await context.browser().newBrowserCDPSession();
-      const policy = await policySession.send('NDS.observation');
+      const policy = await policySession.send('NDDev.observation');
       if (policy.profile !== 'full') throw new Error('Full policy was not applied');
       const collector = await importModule(${JSON.stringify(join(dirname(executorSource), "agent/host.ts"))});
       if (collector.collectionEpoch() !== policy.epoch) throw new Error('collector policy differs from the host');
@@ -2890,9 +2893,9 @@ test("a private site keeps its content out of the journal, and the popup shows t
       await popup.waitForFunction(() => Number(document.body.dataset.recent) > 0);
       await popup.evaluate(() => document.fonts.ready);
       await popup.bringToFront();
-      if (process.env.NDS_E2E_SHOTS)
+      if (process.env.NDDEV_BROWSERUSE_E2E_SHOTS)
         await popup.locator("body").screenshot({
-          path: join(process.env.NDS_E2E_SHOTS, `popup-${language}.png`),
+          path: join(process.env.NDDEV_BROWSERUSE_E2E_SHOTS, `popup-${language}.png`),
         });
       expect(
         await popup.evaluate(() => document.body.scrollHeight),
@@ -2918,11 +2921,11 @@ test("a private site keeps its content out of the journal, and the popup shows t
           language === "ar" ? "rtl" : "ltr",
         );
         await legal.evaluate(() => document.fonts.ready);
-        if (process.env.NDS_E2E_SHOTS) {
+        if (process.env.NDDEV_BROWSERUSE_E2E_SHOTS) {
           await legal.bringToFront();
           await legal.evaluate(() => scrollTo(0, 0));
           await legal.screenshot({
-            path: join(process.env.NDS_E2E_SHOTS, `licenses-${language}.png`),
+            path: join(process.env.NDDEV_BROWSERUSE_E2E_SHOTS, `licenses-${language}.png`),
           });
         }
         await legal.emulateMedia({ colorScheme: "dark" });
@@ -2933,10 +2936,10 @@ test("a private site keeps its content out of the journal, and the popup shows t
       }
     }
     await popup.screenshot({ path: join(root, "popup-agent-tab.png") });
-    if (process.env.NDS_E2E_SHOTS)
+    if (process.env.NDDEV_BROWSERUSE_E2E_SHOTS)
       cpSync(
         join(root, "popup-agent-tab.png"),
-        join(process.env.NDS_E2E_SHOTS, "popup-agent-tab.png"),
+        join(process.env.NDDEV_BROWSERUSE_E2E_SHOTS, "popup-agent-tab.png"),
       );
     // The owner keeps the site's content again.
     await popup.locator("#private li button").click();
@@ -2985,7 +2988,7 @@ test("a device's CLI runs a session's code there and hands its artifacts back", 
   const missing = join(root, "missing", "nddev-browseruse");
   // A device whose CLI answers, though no browser is connected there.
   const idleConfig = join(root, "idle-config");
-  const idleSettings = join(idleConfig, "nds-browser-use");
+  const idleSettings = join(idleConfig, "nddev-browseruse");
   if (!windows) {
     mkdirSync(idleSettings, { recursive: true, mode: 0o700 });
     writeFileSync(
@@ -3008,7 +3011,7 @@ test("a device's CLI runs a session's code there and hands its artifacts back", 
       };
   const configured = { self: { command: [binary] }, broken: { command: [missing] }, ...idle };
   writeFileSync(devices, JSON.stringify({ schema: 1, devices: configured }), { mode: 0o600 });
-  const scratch = mkdtempSync(join(tmpdir(), "nds-bu-device-"));
+  const scratch = mkdtempSync(join(tmpdir(), "nddev-bu-device-"));
   try {
     expect((await cli("config", "--default-device", "broken")).code).toBe(0);
     try {
@@ -3270,7 +3273,7 @@ test("a closed tab is reported, not acted on", async () => {
   expect(failed).toEqual({ code: 1, body: expect.objectContaining({ failure: "target_closed" }) });
 });
 
-// The owned-session operations NDS composes, over the host's control socket: a request is one
+// The owned-session operations an embedding application composes, over the host's control socket: a request is one
 // JSON line, and a reply is a {"bytes":N} line followed by N bytes of JSON.
 async function control(request: object): Promise<Record<string, unknown>> {
   const { promise, resolve, reject } = Promise.withResolvers<Record<string, unknown>>();
@@ -3432,9 +3435,12 @@ test("the group control tab shows local analytics and hands retained pages back 
               ),
               `${language} ${theme} ${width}px group layout`,
             ).toBe(true);
-            if (process.env.NDS_E2E_SHOTS)
+            if (process.env.NDDEV_BROWSERUSE_E2E_SHOTS)
               await dashboard.screenshot({
-                path: join(process.env.NDS_E2E_SHOTS, `group-${language}-${theme}-${width}.png`),
+                path: join(
+                  process.env.NDDEV_BROWSERUSE_E2E_SHOTS,
+                  `group-${language}-${theme}-${width}.png`,
+                ),
                 fullPage: true,
               });
           }

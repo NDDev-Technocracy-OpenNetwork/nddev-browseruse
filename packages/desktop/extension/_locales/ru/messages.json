@@ -87,10 +87,10 @@
     "message": "Управление агентами выключено."
   },
   "refusedHost": {
-    "message": "Хост NDS не подключён."
+    "message": "Локальный хост не подключён."
   },
   "refusedTimeout": {
-    "message": "Хост NDS не ответил."
+    "message": "Локальный хост не ответил."
   },
   "privateIs": {
     "message": "Приватный"
@@ -117,7 +117,7 @@
     "message": "Откройте вкладку группы агента, чтобы увидеть, что он делал."
   },
   "activityHost": {
-    "message": "Хост NDS не ответил."
+    "message": "Локальный хост не ответил."
   },
   "activityHint": {
     "message": "Сначала новые. Агент читает журнал через `nddev-browseruse -s <project> activity`."

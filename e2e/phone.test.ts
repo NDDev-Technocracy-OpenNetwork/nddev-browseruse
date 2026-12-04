@@ -23,23 +23,23 @@ import { launchFixture } from "./launch.js";
 
 const windows = process.platform === "win32";
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const chrome = required("NDS_TEST_CHROME");
-const source = required("NDS_TEST_HOST");
+const chrome = required("NDDEV_BROWSERUSE_TEST_CHROME");
+const source = required("NDDEV_BROWSERUSE_TEST_HOST");
 const root = mkdtempSync(join(tmpdir(), "nddev-browseruse-phone-"));
 const runtime = mkdtempSync(
-  join(windows ? tmpdir() : (process.env.XDG_RUNTIME_DIR ?? "/tmp"), "nds-bu-"),
+  join(windows ? tmpdir() : (process.env.XDG_RUNTIME_DIR ?? "/tmp"), "nddev-bu-"),
 );
 const binary = join(root, "bin", windows ? "nddev-browseruse.exe" : "nddev-browseruse");
 const profile = join(root, "profile");
 const serveLog = join(root, "phone.log");
-const serial = "nds-phone";
+const serial = "nddev-phone";
 const env: Record<string, string> = {
   ...(process.env as Record<string, string>),
   XDG_CONFIG_HOME: join(root, "config"),
   XDG_STATE_HOME: join(root, "state"),
-  NDS_BROWSER_USE_RUNTIME_DIR: "",
-  NDS_BROWSER_DEVICE: "",
-  NDS_BROWSER_PHONE: "",
+  NDDEV_BROWSERUSE_RUNTIME_DIR: "",
+  NDDEV_BROWSERUSE_DEVICE: "",
+  NDDEV_BROWSERUSE_PHONE: "",
   ADB_SERVER_SOCKET: "",
   ANDROID_ADB_SERVER_PORT: "",
 };
@@ -74,7 +74,10 @@ async function run(project: string, code: string): Promise<Result> {
   const result = await phone("-s", project, "-e", code, "--json", "--timeout", "20000");
   const output = typeof result.body.output === "string" ? result.body.output : "";
   // CI diagnostics: fixture pages only, never an owner's.
-  if (process.env.NDS_E2E_DIAGNOSTICS === "1" && (result.code !== 0 || result.body.error)) {
+  if (
+    process.env.NDDEV_BROWSERUSE_E2E_DIAGNOSTICS === "1" &&
+    (result.code !== 0 || result.body.error)
+  ) {
     console.error(`phone run refused: ${JSON.stringify(result.body)}`);
   }
   const marker = output.lastIndexOf("[return value] ");
@@ -114,7 +117,7 @@ function fakeAdb(devtools: number): Server {
         const request = buffer.subarray(4, 4 + length).toString();
         buffer = buffer.subarray(4 + length);
         if (request === "host:devices-l") {
-          const body = `${serial}              device product:nds model:NDS_test_phone\n`;
+          const body = `${serial}              device product:example model:example_phone\n`;
           client.end(`OKAY${hex(body.length)}${body}`);
           return;
         }
@@ -219,7 +222,7 @@ afterAll(async () => {
   await observer?.close().catch(() => undefined);
   adb?.close();
   fixture?.stop(true);
-  if (process.env.NDS_E2E_DIAGNOSTICS === "1" && existsSync(serveLog)) {
+  if (process.env.NDDEV_BROWSERUSE_E2E_DIAGNOSTICS === "1" && existsSync(serveLog)) {
     console.error(`phone log:\n${readFileSync(serveLog, "utf8")}`);
   }
   rmSync(runtime, { recursive: true, force: true });
@@ -233,7 +236,7 @@ test("a phone and its browser are listed", async () => {
     {
       serial,
       state: "device",
-      model: "NDS_test_phone",
+      model: "example_phone",
       browsers: [{ socket: "chrome_devtools_remote", product: expect.stringContaining("Chrome/") }],
     },
   ]);
@@ -322,12 +325,12 @@ test("screenshots and owner notifications reach the phone", async () => {
   const value = JSON.parse(String(result.body.value));
   expect(value).toEqual({
     png: "PNG",
-    notification: expect.stringMatching(/^nds-owner-\d+-1$/),
+    notification: expect.stringMatching(/^nddev-owner-\d+-1$/),
     cleared: {},
   });
   const posted = shells.find((command) => command.startsWith("cmd notification post"));
   expect(posted).toBe(
-    `cmd notification post -S bigtext -t 'NDS agent mobile needs you' '${value.notification}' 'Pass the check, it'\\''s yours (127.0.0.1:${fixture.port})'`,
+    `cmd notification post -S bigtext -t 'Agent mobile needs you' '${value.notification}' 'Pass the check, it'\\''s yours (127.0.0.1:${fixture.port})'`,
   );
   expect(shells).toContain(
     `cmd notification snooze --for 315360000000 '0|com.android.shell|2020|${value.notification}|2000'`,

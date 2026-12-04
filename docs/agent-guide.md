@@ -146,7 +146,7 @@ or to spare this one's resources.
   bypasses configured defaults. An empty device default keeps commands local even if the list
   contains exactly one remote. Forwarding requires peer CLI 0.2.5 or later; it explicitly
   chooses that peer's local runtime, so its own default cannot forward the command again.
-  Legacy `NDS_BROWSER_DEVICE` settings are refused; migrate and clear them before continuing.
+  Legacy `NDDEV_BROWSERUSE_DEVICE` settings are refused; migrate and clear them before continuing.
 - Artifacts stay on the device. `nddev-browseruse --device pc -s docs artifact list` lists them, and
   `... artifact shot.png --output ./shot.png` copies one here.
 - Each device has its own sessions, tabs and owner. A device that is off or unreachable answers
@@ -160,7 +160,7 @@ When the owner serves the browser of an Android phone, tabs can run there too.
   phone's browser: `nddev-browseruse --phone R58M12345AB session new shop`.
 - `config --default-phone <serial>` selects a default phone. Clear a configured device default
   first with `config --default-device ''`; the configuration rejects two simultaneous defaults.
-  Legacy `NDS_BROWSER_PHONE` settings are refused rather than silently selecting a destination.
+  Legacy `NDDEV_BROWSERUSE_PHONE` settings are refused rather than silently selecting a destination.
 - `nddev-browseruse phones` lists the phones and their browsers.
 - You see only the tabs you open there, with the phone's viewport, user agent and touch input.
 - `Error (unavailable)` means the owner is not serving that phone. Ask the owner, and never
@@ -271,9 +271,9 @@ console.log(getLatestLogs({ page: state.page, sinceLastCall: true }));
   image. It needs ffmpeg.
 - **`getLocatorStringForElement(locator)`** returns a stable locator string for a script.
 - **`pinnedElements({ page })`** lists the elements the owner pinned with right-click, "Pin this
-  element for the NDS agent", as `globalThis.ndsPinnedElemN` and `[data-nds-pin="N"]`.
+  element for your agent", as `globalThis.nddevPinnedElemN` and `[data-nddev-pin="N"]`.
 - **`inspectPinnedElement(pageUrl, expression)`** gives the outer HTML and React component of a
-  pinned element, such as `inspectPinnedElement(url, "globalThis.ndsPinnedElem1")`, and makes its
+  pinned element, such as `inspectPinnedElement(url, "globalThis.nddevPinnedElem1")`, and makes its
   tab `state.page`.
 
 ### Bot checks and sign-in confirmations

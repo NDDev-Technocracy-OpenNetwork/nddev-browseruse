@@ -2,7 +2,7 @@
 // the browser keeps the file in its own folder and Playwright's `path()`, `saveAs()` and
 // `createReadStream()` would find nothing where they look; and once the tab closes, its download
 // events stop, so Playwright would wait for the end of the download forever. The extension names
-// the browser's finished file and the host keeps a copy in the session (`NDS.takeDownload`): that
+// the browser's finished file and the host keeps a copy in the session (`NDDev.takeDownload`): that
 // copy is the agent's file, and `path()`, `saveAs()`, `createReadStream()` and `failure()` answer
 // from it, also after the page closed. A download the host does not get, because no agent tab
 // announced it, is loaded a second time through the tab's own network stack instead, with the
@@ -132,7 +132,7 @@ async function fromHost(
   const started = Date.now();
   for (;;) {
     signal.throwIfAborted();
-    const answer: Kept = (await hostCommand<Kept>("NDS.takeDownload", {
+    const answer: Kept = (await hostCommand<Kept>("NDDev.takeDownload", {
       url: download.url(),
       waitMs: ASK_MS,
     })) ?? { unsupported: true };

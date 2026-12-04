@@ -18,10 +18,13 @@
 
 export function startAudioTap(bindingName: string): void {
   type Tap = { subscribers: Set<string>; teardown: () => void };
-  const global = globalThis as typeof globalThis & { __ndsAudioTap?: Tap; [key: string]: unknown };
+  const global = globalThis as typeof globalThis & {
+    __nddevAudioTap?: Tap;
+    [key: string]: unknown;
+  };
   if (window !== window.top) return;
-  if (global.__ndsAudioTap) {
-    global.__ndsAudioTap.subscribers.add(bindingName);
+  if (global.__nddevAudioTap) {
+    global.__nddevAudioTap.subscribers.add(bindingName);
     return;
   }
   const Native = window.AudioContext;
@@ -183,7 +186,7 @@ export function startAudioTap(bindingName: string): void {
     tapExisting();
   }
   resume();
-  global.__ndsAudioTap = {
+  global.__nddevAudioTap = {
     subscribers,
     teardown: () => {
       if ((AudioNode.prototype.connect as unknown) === connectPatched) {
@@ -207,9 +210,9 @@ export function startAudioTap(bindingName: string): void {
 
 export function stopAudioTap(bindingName: string): void {
   type Tap = { subscribers: Set<string>; teardown: () => void };
-  const global = globalThis as typeof globalThis & { __ndsAudioTap?: Tap };
-  const tap = global.__ndsAudioTap;
+  const global = globalThis as typeof globalThis & { __nddevAudioTap?: Tap };
+  const tap = global.__nddevAudioTap;
   if (!tap?.subscribers.delete(bindingName) || tap.subscribers.size > 0) return;
-  delete global.__ndsAudioTap;
+  delete global.__nddevAudioTap;
   tap.teardown();
 }

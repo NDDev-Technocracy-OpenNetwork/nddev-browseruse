@@ -210,7 +210,7 @@ mod tests {
 
     // An absolute program on this platform.
     const PROGRAM: &str = if cfg!(windows) {
-        r"C:\nds\nddev-browseruse.exe"
+        r"C:\example\nddev-browseruse.exe"
     } else {
         "/usr/bin/nddev-browseruse"
     };
@@ -255,7 +255,7 @@ mod tests {
     fn ssh_quotes_every_argument_for_the_remote_shell() {
         let transport = Transport::Ssh {
             host: "pc".into(),
-            cli: "~/bin/nds browser".into(),
+            cli: "~/bin/example browser".into(),
         };
         let (program, argv) = transport.invocation(&["-s", "it's", "-e", "$(rm -rf ~) `x` \"y\""]);
         assert_eq!(program, "ssh");
@@ -273,7 +273,7 @@ mod tests {
         );
         assert_eq!(
             argv[7],
-            r#""$HOME"/'bin/nds browser' '--local' '-s' 'it'\''s' '-e' '$(rm -rf ~) `x` "y"'"#
+            r#""$HOME"/'bin/example browser' '--local' '-s' 'it'\''s' '-e' '$(rm -rf ~) `x` "y"'"#
         );
     }
 

@@ -374,7 +374,7 @@ mod tests {
         let client = BrowserUseClient::new(std::env::temp_dir().join("absent.sock")).unwrap();
         let result = client
             .execute(
-                "nds",
+                "example",
                 "1",
                 Duration::from_secs(26),
                 None,

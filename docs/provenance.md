@@ -12,10 +12,11 @@ continue to identify those adaptations. The extension icons retain their
 design-system source manifest in `packages/desktop/extension/icons/source.json`.
 Dependency licenses are checked against the standalone locked graph.
 
-The native host name `ai.nddev.nds.browser_use`, existing Chrome extension IDs,
-local `nds-browser-use` data namespace and `NDS.*` private protocol methods are
-compatibility identities, not runtime dependencies on NDS. Their preservation
-avoids disconnecting an existing browser or silently discarding preferences.
+The native host name `ai.nddev.browseruse`, local `nddev-browseruse` data
+namespace and `NDDev.*` private protocol methods are current product identities,
+not external runtime dependencies. Existing Chrome extension IDs remain stable
+through their keys. An existing native installation is reinstalled and the
+extension reloaded rather than silently migrated.
 
 The initial runtime audit used `9089610bc7f50fd3daa9b57b5134b331f93414d5`.
 The imported main also includes upstream PR 141, a source-metadata cleanup.

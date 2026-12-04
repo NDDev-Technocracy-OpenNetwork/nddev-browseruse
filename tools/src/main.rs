@@ -165,7 +165,7 @@ fn execute() -> Result {
             }
             browser_environment(&mut browser)?;
             browser.env(
-                "NDS_TEST_HOST",
+                "NDDEV_BROWSERUSE_TEST_HOST",
                 target.join("debug").join(executable("nddev-browseruse")),
             );
             complete(browser)
@@ -177,7 +177,7 @@ fn execute() -> Result {
 fn browser_environment(browser: &mut Command) -> Result {
     let chrome = test_browser()?;
     if cfg!(target_os = "linux")
-        && std::env::var_os("NDS_TEST_CHROME").is_none()
+        && std::env::var_os("NDDEV_BROWSERUSE_TEST_CHROME").is_none()
         && std::env::var_os("CHROME_DEVEL_SANDBOX").is_none()
     {
         browser.env(
@@ -188,7 +188,7 @@ fn browser_environment(browser: &mut Command) -> Result {
                 .join("chrome_sandbox"),
         );
     }
-    browser.env("NDS_TEST_CHROME", chrome);
+    browser.env("NDDEV_BROWSERUSE_TEST_CHROME", chrome);
     Ok(())
 }
 
@@ -667,10 +667,12 @@ fn target_directory() -> Result<PathBuf> {
 }
 
 fn test_browser() -> Result<PathBuf> {
-    if let Some(path) = std::env::var_os("NDS_TEST_CHROME") {
+    if let Some(path) = std::env::var_os("NDDEV_BROWSERUSE_TEST_CHROME") {
         let path = PathBuf::from(path);
         if !path.is_absolute() || !path.is_file() {
-            return Err("NDS_TEST_CHROME must name an absolute executable path".into());
+            return Err(
+                "NDDEV_BROWSERUSE_TEST_CHROME must name an absolute executable path".into(),
+            );
         }
         return Ok(path);
     }
@@ -689,7 +691,7 @@ fn test_browser() -> Result<PathBuf> {
         .join(".tools/providers")
         .join(lock["version"].as_str().ok_or("missing browser version")?);
     let executable = directory.join(
-        provider["executables"]["NDS_TEST_CHROME"]
+        provider["executables"]["NDDEV_BROWSERUSE_TEST_CHROME"]
             .as_str()
             .ok_or("missing browser executable")?,
     );

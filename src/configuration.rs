@@ -261,9 +261,9 @@ fn configure_in(directory: &Path, values: &NativeOverrides) -> Result<(), IoErro
 /// Legacy values are rejected rather than silently directing an action to another device.
 pub fn reject_legacy_environment() -> Result<(), IoError> {
     for name in [
-        "NDS_BROWSER_DEVICE",
-        "NDS_BROWSER_PHONE",
-        "NDS_BROWSER_USE_RUNTIME_DIR",
+        "NDDEV_BROWSERUSE_DEVICE",
+        "NDDEV_BROWSERUSE_PHONE",
+        "NDDEV_BROWSERUSE_RUNTIME_DIR",
     ] {
         if std::env::var_os(name).is_some_and(|value| !value.is_empty()) {
             return Err(IoError::InvalidConfiguration);

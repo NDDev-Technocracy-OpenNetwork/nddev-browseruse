@@ -54,7 +54,7 @@ test("init scripts keep a stable identifier across reattaches", async () => {
     { source: "1" },
     { identifier: "chrome-1" },
   ) as { identifier: string };
-  expect(given.identifier).toMatch(/^nds-/);
+  expect(given.identifier).toMatch(/^nddev-/);
   expect(
     restore.chromeParams(1, "Page.removeScriptToEvaluateOnNewDocument", {
       identifier: given.identifier,
@@ -220,7 +220,7 @@ test("a replacement that waits while its key is removed never lets the setup out
     expect(add(script, { source: `${index}` }, { identifier: `c${index}` })).toBe(true);
   // At the bound even a replacement of the recorded binding B finds no room.
   expect(restore.reserve(1, "Runtime.addBinding", { name: "B" })).toBe(false);
-  restore.record(1, "Page.removeScriptToEvaluateOnNewDocument", { identifier: "nds-2" }, {});
+  restore.record(1, "Page.removeScriptToEvaluateOnNewDocument", { identifier: "nddev-2" }, {});
   // The replacement of B waits for Chrome, holding a whole entry; B is removed meanwhile, and a
   // new script takes the room that is left.
   const waiting = restore.reserve(1, "Runtime.addBinding", { name: "B" });

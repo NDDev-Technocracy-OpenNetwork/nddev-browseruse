@@ -45,7 +45,7 @@ let started = false;
 let exec: number | undefined;
 let executionStamp: Stamp | undefined;
 const buffer = new ActivityBuffer(limits, (epoch, records, flush) =>
-  hostCommand("NDS.activity", { epoch, records, flush }),
+  hostCommand("NDDev.activity", { epoch, records, flush }),
 );
 type Stamp = { epoch: string; at: string; exec?: number };
 let networkTasks = 0;

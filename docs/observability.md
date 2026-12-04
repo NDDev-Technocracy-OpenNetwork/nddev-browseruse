@@ -37,7 +37,7 @@ never replayed. An older host remains paused and the popup links to installation
 ## Where the data goes
 
 ```text
-executor (Playwright events, raw) -> NDS.activity -> host (Rust policy) -> activity journal
+executor (Playwright events, raw) -> NDDev.activity -> host (Rust policy) -> activity journal
 host (the browser's own events: dialogs) ---------------------------^          |
                                                      nddev-browseruse activity <-+  (agents)
 host -> explicit bounded metadata sink (Standard and Full) -> local stderr
@@ -132,8 +132,8 @@ text, XML, form, GraphQL).
 
 ## Revoking in-flight collection
 
-The Rust host issues an opaque collection generation with `NDS.observation`.
-`NDS.activity` and `NDS.capture` must carry that generation. Changing away from
+The Rust host issues an opaque collection generation with `NDDev.observation`.
+`NDDev.activity` and `NDDev.capture` must carry that generation. Changing away from
 Full or changing private-site rules invalidates it. A new Full profile gets a
 new generation. Requests and actions keep their original generation, execution
 and timestamp across asynchronous work. The host checks again inside the writer
@@ -146,7 +146,7 @@ no content encoding and no service worker response. Unknown-size, compressed and
 oversized responses retain metadata without reading a body for the journal.
 
 The workflow recorder (`recorder.start()` and the popup's Record control) writes
-images through `NDS.capture`; the executor never writes these image files itself.
+images through `NDDev.capture`; the executor never writes these image files itself.
 Each image is tied to the authorized tab's document generation. Any frame
 navigation invalidates it. The whole image is omitted if the authoritative frame
 tree contains a private site, including a private child frame. A new document

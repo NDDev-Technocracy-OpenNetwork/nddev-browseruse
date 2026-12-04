@@ -36,7 +36,7 @@ const USAGE: &str = "usage:
   nddev-browseruse phones
   nddev-browseruse phone serve <serial> [--socket <name>] [--observation <full|standard|off>] [--once]
   nddev-browseruse --phone <serial> <any session command above>
-Defaults are declared in the installed common.toml/profile.toml; --local bypasses configured device/phone defaults. Device forwarding requires peer version 0.2.5 or later. Legacy NDS browser and ADB environment settings must be migrated.";
+Defaults are declared in the installed common.toml/profile.toml; --local bypasses configured device/phone defaults. Device forwarding requires peer version 0.2.5 or later. Legacy browser and ADB environment settings must be migrated.";
 /// How agents use the tool, printed by `nddev-browseruse skill`.
 const AGENT_GUIDE: &str = include_str!("../../docs/agent-guide.md");
 const ARGUMENT_LIMIT: usize = 32;
@@ -212,7 +212,7 @@ async fn main() -> ExitCode {
 }
 
 #[cfg(any(unix, windows))]
-const DEVICE_VARIABLE: &str = "NDS_BROWSER_DEVICE";
+const DEVICE_VARIABLE: &str = "NDDEV_BROWSERUSE_DEVICE";
 
 /// The phones the ADB server knows and the browsers each exposes DevTools for.
 #[cfg(any(unix, windows))]
@@ -945,7 +945,7 @@ struct Execution {
     code: String,
     timeout: Duration,
     expect: Option<Document>,
-    /// The protocol answer as JSON, for scripts and NDS; agents read the text form.
+    /// The protocol answer as JSON, for scripts and embedding applications; agents read the text form.
     json: bool,
 }
 

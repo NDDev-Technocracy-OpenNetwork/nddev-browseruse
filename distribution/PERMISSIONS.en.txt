@@ -17,8 +17,8 @@ After a successful copy, remove that download's browser copy/history entry.
 Unrelated downloads are not copied or removed.
 
 nativeMessaging
-Exchange messages with the separately installed local host, ai.nddev.nds.browser_use.
-The compatibility identity remains unchanged. No debugging TCP listener is opened.
+Exchange messages with the separately installed local host, ai.nddev.browseruse.
+No debugging TCP listener is opened.
 
 notifications
 Notify the user about a CAPTCHA/sign-in check, a stopped session or missing setup.

@@ -6,7 +6,7 @@
   "sha256": "8cdeb344e9b2cefe59f4aea8d1d93d5d93054c03cde217665c16fc1f62e72a66",
   "size": 203502190,
   "executables": {
-    "NDS_TEST_CHROME": "chrome-linux64/chrome",
+    "NDDEV_BROWSERUSE_TEST_CHROME": "chrome-linux64/chrome",
     "CHROME_DEVEL_SANDBOX": "chrome-linux64/chrome_sandbox"
   },
   "mac_arm64": {
@@ -14,7 +14,7 @@
     "sha256": "3406b38b52b7d341d74450eb7b369be038c9fec9894c8b8a9e9e9f97333caf2f",
     "size": 196562867,
     "executables": {
-      "NDS_TEST_CHROME": "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+      "NDDEV_BROWSERUSE_TEST_CHROME": "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
     }
   },
   "win64": {
@@ -22,7 +22,7 @@
     "sha256": "ae0deef27d449e1d7529df7705d609bab102de48464da13567ed3dd2ee1a0586",
     "size": 210600182,
     "executables": {
-      "NDS_TEST_CHROME": "chrome-win64/chrome.exe"
+      "NDDEV_BROWSERUSE_TEST_CHROME": "chrome-win64/chrome.exe"
     }
   }
 }

@@ -721,11 +721,11 @@ impl Link {
         }
         let session = child.unwrap_or(&root).to_owned();
         match method {
-            "NDS.notifyOwner" | "NDS.clearOwner" => {
+            "NDDev.notifyOwner" | "NDDev.clearOwner" => {
                 drop(state);
                 let link = self.clone();
                 let group = group.to_owned();
-                let notify = method == "NDS.notifyOwner";
+                let notify = method == "NDDev.notifyOwner";
                 self.spawn(async move {
                     let _charge = charge;
                     let answer = if notify {
@@ -1152,11 +1152,11 @@ impl Link {
             let mut state = self.state();
             state.next_notice += 1;
             // Every notice has its own tag: Android holds an update of a snoozed one back.
-            format!("nds-owner-{tab}-{}", state.next_notice)
+            format!("nddev-owner-{tab}-{}", state.next_notice)
         };
         let command = format!(
             "cmd notification post -S bigtext -t {} {} {}",
-            quoted(&format!("NDS agent {group} needs you")),
+            quoted(&format!("Agent {group} needs you")),
             quoted(&tag),
             quoted(&text),
         );
@@ -1488,7 +1488,7 @@ mod tests {
 
         // A tab the agent opens: created, attached in flatten mode and described.
         let opened = host
-            .send(json!({ "type": "open", "group": "nds", "url": "https://example.com/" }))
+            .send(json!({ "type": "open", "group": "example", "url": "https://example.com/" }))
             .await;
         let create = browser.next("Target.createTarget").await;
         browser.reply(&create, json!({ "targetId": "T1" }));
@@ -1507,7 +1507,7 @@ mod tests {
 
         // Its commands go to its session, in order; Runtime.enable goes from disabled.
         let enable = host
-            .send(json!({ "type": "cdp", "group": "nds", "tab": 1, "method": "Runtime.enable", "params": {} }))
+            .send(json!({ "type": "cdp", "group": "example", "tab": 1, "method": "Runtime.enable", "params": {} }))
             .await;
         let disable = browser.commands.recv().await.unwrap();
         assert_eq!(
@@ -1550,7 +1550,7 @@ mod tests {
         );
         // CDP errors keep Chrome's error object.
         let missing = host
-            .send(json!({ "type": "cdp", "group": "nds", "tab": 1, "session": "C1", "method": "Nope.nope" }))
+            .send(json!({ "type": "cdp", "group": "example", "tab": 1, "session": "C1", "method": "Nope.nope" }))
             .await;
         let command = browser.next("Nope.nope").await;
         assert_eq!(command["sessionId"], "C1");
@@ -1576,7 +1576,7 @@ mod tests {
         let adopted = host.receive().await;
         assert_eq!(
             adopted,
-            json!({ "type": "attached", "tab": 2, "group": "nds", "target": { "targetId": "T2", "type": "page", "openerId": "T1" } })
+            json!({ "type": "attached", "tab": 2, "group": "example", "target": { "targetId": "T2", "type": "page", "openerId": "T1" } })
         );
 
         // A closed popup is reported as detached.
@@ -1590,7 +1590,7 @@ mod tests {
 
         // A release that keeps tabs detaches them; the next claim attaches them again.
         let released = host
-            .send(json!({ "type": "release", "group": "nds", "close": false }))
+            .send(json!({ "type": "release", "group": "example", "close": false }))
             .await;
         let detach = browser.next("Target.detachFromTarget").await;
         assert_eq!(detach["params"]["sessionId"], "S1");
@@ -1600,7 +1600,9 @@ mod tests {
             host.receive().await,
             json!({ "type": "result", "id": released, "result": { "released": true } })
         );
-        let claimed = host.send(json!({ "type": "claim", "group": "nds" })).await;
+        let claimed = host
+            .send(json!({ "type": "claim", "group": "example" }))
+            .await;
         let attach = browser.next("Target.attachToTarget").await;
         browser.reply(&attach, json!({ "sessionId": "S3" }));
         let info = browser.next("Target.getTargetInfo").await;
@@ -1617,7 +1619,7 @@ mod tests {
 
         // Closing the tab reports it detached once the browser destroyed it.
         let close = host
-            .send(json!({ "type": "close", "group": "nds", "tab": 1 }))
+            .send(json!({ "type": "close", "group": "example", "tab": 1 }))
             .await;
         let command = browser.next("Target.closeTarget").await;
         browser.reply(&command, json!({ "success": true }));

@@ -105,13 +105,16 @@ pub(super) fn accept(output: &Path, captures: Option<&Path>) -> Result<Value> {
     ]);
     browser.arg(&report);
     browser.env(
-        "NDS_TEST_HOST",
+        "NDDEV_BROWSERUSE_TEST_HOST",
         output.join("bin").join(executable("nddev-browseruse")),
     );
-    browser.env("NDS_TEST_EXTENSION", output.join("extension"));
-    browser.env("NDS_TEST_EXECUTOR", output.join("executor/executor.ts"));
+    browser.env("NDDEV_BROWSERUSE_TEST_EXTENSION", output.join("extension"));
+    browser.env(
+        "NDDEV_BROWSERUSE_TEST_EXECUTOR",
+        output.join("executor/executor.ts"),
+    );
     if let Some(captures) = captures {
-        browser.env("NDS_E2E_SHOTS", captures);
+        browser.env("NDDEV_BROWSERUSE_E2E_SHOTS", captures);
     }
     browser_environment(&mut browser)?;
     complete(browser)?;

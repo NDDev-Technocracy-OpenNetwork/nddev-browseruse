@@ -65,7 +65,7 @@ pub(crate) fn directory() -> Result<PathBuf, IoError> {
 #[cfg(all(unix, not(target_os = "macos")))]
 fn user_runtime() -> Result<PathBuf, IoError> {
     std::env::var_os("XDG_RUNTIME_DIR")
-        .map(|path| PathBuf::from(path).join("nds-browser-use"))
+        .map(|path| PathBuf::from(path).join("nddev-browseruse"))
         .ok_or(IoError::Unavailable)
 }
 
@@ -73,13 +73,13 @@ fn user_runtime() -> Result<PathBuf, IoError> {
 /// shared by Chrome and the user's shells through launchd.
 #[cfg(target_os = "macos")]
 fn user_runtime() -> Result<PathBuf, IoError> {
-    Ok(std::env::temp_dir().join("nds-browser-use"))
+    Ok(std::env::temp_dir().join("nddev-browseruse"))
 }
 
 /// Windows keeps it in the user's local application data, beside the host configuration.
 #[cfg(windows)]
 fn user_runtime() -> Result<PathBuf, IoError> {
-    Ok(local_app_data()?.join("nds-browser-use").join("runtime"))
+    Ok(local_app_data()?.join("nddev-browseruse").join("runtime"))
 }
 
 /// The user's local application data, whose access list admits only the user, the system and
@@ -219,10 +219,10 @@ mod tests {
     fn socket_urls_carry_the_socket_path() {
         assert_eq!(
             socket_url(
-                Path::new("/run/user/1000/nds-browser-use/cdp.sock"),
+                Path::new("/run/user/1000/nddev-browseruse/cdp.sock"),
                 "/session/t"
             ),
-            "ws+unix:///run/user/1000/nds-browser-use/cdp.sock:/session/t"
+            "ws+unix:///run/user/1000/nddev-browseruse/cdp.sock:/session/t"
         );
     }
 
@@ -231,10 +231,10 @@ mod tests {
     fn socket_urls_drop_the_drive() {
         assert_eq!(
             socket_url(
-                Path::new(r"C:\Users\agent\AppData\Local\nds-browser-use\runtime\cdp.sock"),
+                Path::new(r"C:\Users\agent\AppData\Local\nddev-browseruse\runtime\cdp.sock"),
                 "/session/t"
             ),
-            "ws+unix:///Users/agent/AppData/Local/nds-browser-use/runtime/cdp.sock:/session/t"
+            "ws+unix:///Users/agent/AppData/Local/nddev-browseruse/runtime/cdp.sock:/session/t"
         );
     }
 
@@ -256,7 +256,7 @@ mod tests {
 
     #[test]
     fn socket_paths_fit_sun_path() {
-        assert!(control_socket(Path::new("/run/user/1000/nds-browser-use")).is_ok());
+        assert!(control_socket(Path::new("/run/user/1000/nddev-browseruse")).is_ok());
         let long = PathBuf::from(format!("/{}", "x".repeat(95)));
         assert_eq!(cdp_socket(&long), Err(IoError::InvalidConfiguration));
     }
