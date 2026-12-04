@@ -154,6 +154,7 @@ type HostRequest =
   | { type: "tabs"; id: number; tabs: number[] }
   | { type: "forget"; id: number; download: number }
   | { type: "reload"; id?: undefined; version: string }
+  | { type: "browserUpdateReady"; id?: undefined; version: string }
   | ({ type: "recorded"; request: number } & OwnerRecording)
   | { type: "grouped"; request: number; status?: GroupStatus | null; error?: string }
   | { type: "incompatible"; id?: undefined; contract: number }
@@ -167,6 +168,7 @@ type Part = { type: "part"; index: number; count: number; data: string };
 type Answered = Exclude<
   HostRequest,
   | { type: "reload" }
+  | { type: "browserUpdateReady" }
   | { type: "recorded" }
   | { type: "grouped" }
   | { type: "incompatible" }
@@ -179,6 +181,10 @@ type Answered = Exclude<
 class Refusal extends Error {}
 
 let port: chrome.runtime.Port | undefined;
+let development = false;
+let pendingUpdate: string | undefined;
+let readyUpdate: string | undefined;
+let nativeRequests = 0;
 let enabled = false;
 let publishedControl: ReturnType<typeof controlBlock>;
 let observation: Observation = "off";
@@ -262,6 +268,8 @@ async function load(): Promise<void> {
   badgeColors = (await fetch(chrome.runtime.getURL("design-values.json")).then((response) =>
     response.json(),
   )) as BadgeColors;
+  const install = await chrome.management.getSelf().catch(() => undefined);
+  development = install?.installType === "development";
   const local = await chrome.storage.local.get([ENABLED, OBSERVATION, PRIVATE, CONSENT]);
   desiredEnabled = local[ENABLED] !== false;
   consented = local[CONSENT] === config.consentRevision;
@@ -511,7 +519,12 @@ function connect(): void {
     const message = received.type === "part" ? join(received) : received;
     if (!message) return;
     if (message.type === "reload") void reloadFor(message.version, next);
-    else if (message.type === "recorded") recorded.get(message.request)?.(message);
+    else if (message.type === "browserUpdateReady") {
+      if (!development && message.version === pendingUpdate) {
+        readyUpdate = message.version;
+        reloadWhenIdle();
+      }
+    } else if (message.type === "recorded") recorded.get(message.request)?.(message);
     else if (message.type === "grouped") grouped.get(message.request)?.(message);
     else if (message.type === "journaled") journaled.get(message.request)?.(message.lines);
     else if (message.type === "about") {
@@ -526,13 +539,22 @@ function connect(): void {
       hostContract = message.contract;
       hostReady = false;
       void applyPolicy();
-    } else void handle(message, next);
+    } else if (readyUpdate) {
+      send({ type: "result", id: message.id, error: { code: "extension_unavailable" } });
+    } else {
+      nativeRequests++;
+      void handle(message, next).finally(() => {
+        nativeRequests--;
+        reloadWhenIdle();
+      });
+    }
   });
   next.onDisconnect.addListener(() => {
     if (port !== next) return;
     void aboutReply?.();
     // The host owned every session; without it no agent may keep control.
     port = undefined;
+    readyUpdate = undefined;
     reloading = undefined;
     batches = false;
     batch = [];
@@ -566,17 +588,35 @@ function connect(): void {
     parts: true,
     terminalGroups: true,
     durableOwnership: true,
+    fixedFolderReload: development,
     observation,
     private: privateSites,
   });
   send({ type: "about" });
+  announceUpdate();
   void badge();
+}
+
+function reloadWhenIdle(): void {
+  if (!port || !readyUpdate || readyUpdate !== pendingUpdate || nativeRequests !== 0) return;
+  pendingUpdate = undefined;
+  chrome.runtime.reload();
+}
+
+function announceUpdate(): void {
+  if (!development && pendingUpdate) {
+    send({ type: "browserUpdatePending", version: pendingUpdate });
+  }
 }
 
 // Check the actual unpacked files. A receipt written before reload can outlive
 // its connection and suppress a reload the replacement connection still needs.
 async function reloadFor(version: string, connection: chrome.runtime.Port): Promise<void> {
   if (port !== connection || reloading === connection) return;
+  if (!development) {
+    send({ type: "reloadSkipped", version });
+    return;
+  }
   reloading = connection;
   try {
     const response = await fetch(chrome.runtime.getURL("manifest.json"), { cache: "no-store" });
@@ -1731,7 +1771,7 @@ function compatibleHost(version: string): boolean {
   if (!/^\d+\.\d+\.\d+$/.test(version)) return false;
   // An unpacked worker can receive a reload before a replacement host answers "about".
   const manifest = chrome.runtime.getManifest();
-  if (manifest.key && manifest.version !== version) return false;
+  if (development && manifest.version !== version) return false;
   const actual = version.split(".").map(Number);
   const minimum = config.minimumHost.split(".").map(Number);
   for (let index = 0; index < 3; index++) {
@@ -2069,4 +2109,8 @@ function start(): void {
 }
 chrome.runtime.onStartup.addListener(start);
 chrome.runtime.onInstalled.addListener(start);
+chrome.runtime.onUpdateAvailable.addListener(({ version }) => {
+  pendingUpdate = version;
+  void loaded.then(announceUpdate).catch(() => undefined);
+});
 start();

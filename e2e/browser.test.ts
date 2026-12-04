@@ -4178,6 +4178,15 @@ test("an updated install asks the unpacked extension to reload", async () => {
   const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
   expect((await cli("status")).body.extension).toBe(manifest.version);
   expect((await cli("update")).body).toEqual({ reload: false, restart: false });
+  const page = await observer.newPage();
+  try {
+    await page.goto(`chrome-extension://${extensionId}/popup.html`);
+    expect(await page.evaluate(async () => (await chrome.management.getSelf()).installType)).toBe(
+      "development",
+    );
+  } finally {
+    await page.close();
+  }
   writeFileSync(manifestPath, JSON.stringify({ ...manifest, version: "9.9.9" }));
   expect((await cli("update")).body).toEqual({ reload: true, restart: false });
   let status: unknown;

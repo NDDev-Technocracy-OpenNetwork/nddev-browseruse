@@ -168,6 +168,79 @@ Uploading a store ZIP remains an owner step. The Chrome Web Store build uses the
 source with the development key omitted. Edge's assigned store ID must also be admitted
 and tested before its release.
 
+### Managed Chrome 125+
+
+The signed CRX uses extension ID `jhoojacnnlnonojgfgkakkllmkcemcjh`.
+Register that origin before applying browser policy. Use `chrome-beta` for Chrome Beta.
+
+```sh
+/absolute/native-packet/bin/nddev-browseruse install --browser chrome \
+  --bun /absolute/bun --executor /absolute/native-packet/executor/executor.ts \
+  --extension-id jhoojacnnlnonojgfgkakkllmkcemcjh
+```
+
+On Linux, add the per-ID entry below to the existing mandatory `ExtensionSettings`
+policy in `/etc/opt/chrome/policies/managed/*.json`. For cloud management, Chrome reads
+the optional device enrollment token from
+`/etc/opt/chrome/policies/enrollment/CloudManagementEnrollmentToken`.
+
+```json
+{
+  "ExtensionSettings": {
+    "jhoojacnnlnonojgfgkakkllmkcemcjh": {
+      "installation_mode": "force_installed",
+      "update_url": "https://github.com/NDDev-Technocracy-OpenNetwork/nddev-browseruse/releases/latest/download/update.xml",
+      "override_update_url": true
+    }
+  }
+}
+```
+
+On macOS without MDM, place the Chrome Enterprise Core enrollment token at
+`/Library/Google/Chrome/CloudManagementEnrollmentToken` and restart Chrome to enroll.
+In the Google Admin console, add the extension by ID and custom update URL under
+**Chrome browser → Apps & extensions → Users & browsers**. Set **Force install**
+for the enrolled browsers' organizational unit. Chrome Beta uses the macOS policy
+domain `com.google.Chrome`. Chrome may filter sensitive policy from unmanaged
+local plists, so use cloud policy on an unmanaged Mac. With MDM, deliver the
+equivalent `ExtensionSettings` dictionary to that policy domain.
+
+Use the XML URL for policy and the versioned HTTPS CRX URL for the XML's
+`codebase`. For a static mirror, serve the CRX bytes as
+`application/x-chrome-extension` and serve XML as `application/xml` from a stable,
+revalidated URL. Put the versioned CRX and its matching native packet in place
+before advancing the XML. Allow anonymous HTTPS downloads, including Chrome's
+query parameters on the XML URL. Verify both assets against the release's
+`SHA256SUMS`. Chrome also verifies the signer and extension ID.
+
+The release embeds the GitHub feed by default. A release administrator can
+supply `NDDEV_BROWSERUSE_CRX_UPDATE_URL` in the signing environment for a different
+embedded HTTPS feed. For an existing CRX, configure policy to override its
+embedded feed and generate XML for the mirror's CRX URL without re-signing:
+
+```sh
+just update-xml /absolute/nddev-browseruse-VERSION.crx \
+  https://downloads.example.com/browseruse/vVERSION/nddev-browseruse-VERSION.crx \
+  /absolute/new/update.xml
+```
+
+Check the applied policy in `chrome://policy`, the installed ID and version in
+`chrome://extensions`, and the native handshake with `nddev-browseruse status`.
+Chrome installs and updates the extension with Developer Mode off. A fresh
+managed installation has separate extension storage and requires the owner's
+consent before control starts. For migration from the unpacked ID, drain the
+old sessions before switching and accept the disclosure in the managed popup.
+
+A staged Chrome update pauses new session admission while existing sessions can
+finish and close. The extension reloads after the host acknowledges the drain.
+If an older host cannot acknowledge, close active sessions and update the native
+host or restart Chrome to apply the staged extension. For rollback, publish the
+corrected package at a higher Chrome extension version.
+
+See [Chrome self-hosted extension updates](https://developer.chrome.com/docs/extensions/how-to/distribute/host-on-linux),
+[Chrome Enterprise Core enrollment](https://support.google.com/chrome/a/answer/9301891), and
+[force installation by ID and custom URL](https://support.google.com/chrome/a/answer/6177447).
+
 ## Versions
 
 - `nddev-browseruse status` names the host's build (`host.version` and the source commit

@@ -180,6 +180,9 @@ struct State {
     user_agent: String,
     sessions: HashMap<String, Session>,
     handoff: Option<Handoff>,
+    /// Older workers omit this field and retain origin-based fixed-folder reload.
+    fixed_folder_reload: Option<bool>,
+    browser_update: Option<String>,
     tabs: HashMap<i64, Tab>,
     /// The connected extension names agent downloads' files (see [`downloads`]).
     downloads: bool,
@@ -198,6 +201,7 @@ struct State {
 
 enum Handoff {
     Reload(String),
+    BrowserUpdate,
     Restart,
 }
 
@@ -958,6 +962,7 @@ impl Host {
                 };
                 state.user_agent = bounded(message["userAgent"].as_str().unwrap_or_default(), 512);
                 state.extension = bounded(message["version"].as_str().unwrap_or_default(), 32);
+                state.fixed_folder_reload = message["fixedFolderReload"].as_bool();
                 state.browser = browser_name(&state.user_agent);
                 if state.contract == Some(CONTRACT) {
                     tracing::info!(event.name = "browser.extension.connected", outcome = "ok");
@@ -991,6 +996,9 @@ impl Host {
                 }
                 let installed = self.installed.as_deref().and_then(installed_version);
                 self.reload(&mut self.state(), installed);
+            }
+            Some("browserUpdatePending") => {
+                self.browser_update_pending(message["version"].as_str().unwrap_or_default());
             }
             Some("reloadSkipped") => {
                 let mut state = self.state();
@@ -1112,7 +1120,11 @@ impl Host {
 
     /// Asks an unpacked extension to reload when its installed files are newer.
     fn reload(&self, state: &mut State, installed: Option<String>) -> bool {
-        if state.handoff.is_some() || !state.sessions.is_empty() {
+        if state.fixed_folder_reload == Some(false)
+            || state.handoff.is_some()
+            || state.browser_update.is_some()
+            || !state.sessions.is_empty()
+        {
             return false;
         }
         let Some(version) = reload_target(&state.extension, installed) else {
@@ -1129,6 +1141,49 @@ impl Host {
             outcome = if sent { "pending" } else { "error" }
         );
         sent
+    }
+
+    fn browser_update_pending(&self, version: &str) {
+        if version.len() > 32
+            || !version
+                .split('.')
+                .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+        {
+            return;
+        }
+        let mut state = self.state();
+        if !state.connected
+            || state.contract != Some(CONTRACT)
+            || state.fixed_folder_reload != Some(false)
+            || state.extension == version
+        {
+            return;
+        }
+        if state.browser_update.as_deref() != Some(version) {
+            state.browser_update = Some(version.to_owned());
+            if matches!(state.handoff, Some(Handoff::BrowserUpdate)) {
+                state.handoff = None;
+            }
+        }
+        self.browser_update_ready(&mut state);
+    }
+
+    fn browser_update_ready(&self, state: &mut State) {
+        if !state.connected
+            || state.contract != Some(CONTRACT)
+            || state.handoff.is_some()
+            || !state.sessions.is_empty()
+        {
+            return;
+        }
+        let Some(version) = &state.browser_update else {
+            return;
+        };
+        let body = serde_json::to_vec(&json!({ "type": "browserUpdateReady", "version": version }))
+            .unwrap_or_default();
+        if frame(&body).is_some_and(|framed| self.outbound.try_send(framed).is_ok()) {
+            state.handoff = Some(Handoff::BrowserUpdate);
+        }
     }
 
     fn on_result(&self, message: &Value) {
@@ -1194,6 +1249,7 @@ impl Host {
             self.drain_closing().await;
             self.tick_journals();
             self.close_idle(Instant::now()).await;
+            self.browser_update_ready(&mut self.state());
         }
     }
 
@@ -1662,7 +1718,9 @@ impl Host {
                             .unwrap_or("unknown")
                             .to_owned(),
                     },
-                    browser_ready: Self::ready(&state).is_ok() && runtime_ready,
+                    browser_ready: Self::ready(&state).is_ok()
+                        && state.browser_update.is_none()
+                        && runtime_ready,
                     owned_sessions: true,
                     atomic_handoff: true,
                     cancellation: true,
@@ -1718,7 +1776,10 @@ impl Host {
                     };
                 }
                 let reload = self.reload(&mut state, installed);
-                let restart = replaced && state.handoff.is_none() && state.sessions.is_empty();
+                let restart = replaced
+                    && state.handoff.is_none()
+                    && state.browser_update.is_none()
+                    && state.sessions.is_empty();
                 if restart {
                     state.handoff = Some(Handoff::Restart);
                 }
@@ -1920,7 +1981,7 @@ impl Host {
         }
         let mut state = self.state();
         Self::ready(&state)?;
-        if state.sessions.contains_key(project) {
+        if state.browser_update.is_some() || state.sessions.contains_key(project) {
             return Err(Refusal::Busy);
         }
         if state.sessions.len() >= MAX_SESSIONS {

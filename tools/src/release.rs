@@ -1,6 +1,6 @@
 //! Qualify staged bytes once; publication consumes those bytes without rebuilding the application.
 use super::{
-    Result, browser_environment, complete, executable, product_version, source_commit, tool,
+    Result, browser_environment, complete, crx, executable, product_version, source_commit, tool,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -36,7 +36,7 @@ for (const file of fs.readdirSync('.github/workflows').filter(name => /\.ya?ml$/
     )
 }
 
-fn read(path: &Path) -> Result<Value> {
+pub(super) fn read(path: &Path) -> Result<Value> {
     if fs::metadata(path)?.len() > 16 * 1024 * 1024 {
         return Err("release JSON exceeds its bound".into());
     }
@@ -52,10 +52,7 @@ fn digest(path: &Path) -> Result<String> {
     if fs::metadata(path)?.len() > 256 * 1024 * 1024 {
         return Err("hashed release file exceeds its bound".into());
     }
-    Ok(Sha256::digest(fs::read(path)?)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect())
+    Ok(super::hex_digest(&Sha256::digest(fs::read(path)?)))
 }
 
 fn browser_summary(report: &Value) -> Result<Value> {
@@ -413,7 +410,12 @@ fn native(packet: &Path, source: &str, version: &str, os: &str, arch: &str) -> R
     Ok(json!({"browser":acceptance["browser"],"nativeExecutableSha256":digest(&binary)?}))
 }
 
-pub(super) fn assemble(input: &Path, output: &Path) -> Result {
+pub(super) fn assemble(
+    input: &Path,
+    output: &Path,
+    signer: &crx::Signer,
+    feed: Option<&str>,
+) -> Result {
     if !input.is_absolute() || !output.is_absolute() {
         return Err("release assembly requires absolute input/output directories".into());
     }
@@ -470,6 +472,33 @@ pub(super) fn assemble(input: &Path, output: &Path) -> Result {
         &linux.join("Store-materials"),
         &output.join(format!("nddev-browseruse-{version}-store-materials.zip")),
     )?;
+    let managed = crx::package(
+        signer,
+        &linux.join("Extension/unpacked"),
+        output,
+        &source,
+        &version,
+        feed,
+    )?;
+    write_asset_receipts(
+        input, output, &source, &version, &evidence, &platforms, &managed,
+    )?;
+    fs::write(
+        input.join("release-notes.md"),
+        fs::read_to_string("distribution/RELEASE-NOTES.md")?.replace("{{source}}", &source),
+    )?;
+    Ok(())
+}
+
+fn write_asset_receipts(
+    input: &Path,
+    output: &Path,
+    source: &str,
+    version: &str,
+    evidence: &Value,
+    platforms: &serde_json::Map<String, Value>,
+    managed: &Value,
+) -> Result {
     let mut assets = Vec::new();
     for entry in fs::read_dir(output)? {
         let path = entry?.path();
@@ -480,7 +509,7 @@ pub(super) fn assemble(input: &Path, output: &Path) -> Result {
         &output.join("QUALIFICATION.json"),
         &json!({
             "version":version,"source":source,"platforms":platforms,"workflowEvidence":evidence,
-            "artifacts":assets,"applicationRebuiltDuringPromotion":false,
+            "artifacts":assets,"managedExtension":managed,"applicationRebuiltDuringPromotion":false,
             "limits":["Physical Android and actual Edge/catalog admission require separate qualification.","NDS adapter/telemetry composition remains downstream.","Owner loads the extension and submits store packets.","Existing unmarked groups are not deleted by guessing their titles."]
         }),
     )?;
@@ -499,11 +528,7 @@ pub(super) fn assemble(input: &Path, output: &Path) -> Result {
     assets.push(json!({"name":"SHA256SUMS","sha256":digest(&output.join("SHA256SUMS"))?,"size":fs::metadata(output.join("SHA256SUMS"))?.len()}));
     write(
         &input.join("publication.json"),
-        &json!({"source":source,"version":version,"tag":format!("v{version}"),"directory":output,"assets":assets}),
-    )?;
-    fs::write(
-        input.join("release-notes.md"),
-        fs::read_to_string("distribution/RELEASE-NOTES.md")?.replace("{{source}}", &source),
+        &json!({"source":source,"version":version,"tag":format!("v{version}"),"directory":output,"assets":assets,"managedExtension":managed}),
     )?;
     Ok(())
 }
@@ -511,6 +536,57 @@ pub(super) fn assemble(input: &Path, output: &Path) -> Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn managed_files_are_recorded_in_every_publication_receipt() {
+        let paths = tempfile::tempdir().unwrap();
+        let input = paths.path().join("input");
+        let output = paths.path().join("output");
+        fs::create_dir(&input).unwrap();
+        fs::create_dir(&output).unwrap();
+        let assets = [
+            ("nddev-browseruse-1.2.3.crx", b"CRX bytes".as_slice()),
+            ("update.xml", b"XML bytes".as_slice()),
+        ];
+        for (name, bytes) in assets {
+            fs::write(output.join(name), bytes).unwrap();
+        }
+        let managed = json!({
+            "crx": assets[0].0,
+            "updateManifest": assets[1].0,
+            "extensionId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        });
+        write_asset_receipts(
+            &input,
+            &output,
+            "source",
+            "1.2.3",
+            &json!({}),
+            &serde_json::Map::new(),
+            &managed,
+        )
+        .unwrap();
+        let qualification = read(&output.join("QUALIFICATION.json")).unwrap();
+        let publication = read(&input.join("publication.json")).unwrap();
+        let sums = fs::read_to_string(output.join("SHA256SUMS")).unwrap();
+        for receipt in [&qualification, &publication] {
+            assert_eq!(receipt["source"], "source");
+            assert_eq!(receipt["version"], "1.2.3");
+            assert_eq!(receipt["managedExtension"], managed);
+        }
+        for (name, bytes) in assets {
+            let hash = super::super::hex_digest(&Sha256::digest(bytes));
+            let entry = json!({ "name": name, "sha256": hash, "size": bytes.len() });
+            assert!(
+                qualification["artifacts"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&entry)
+            );
+            assert!(publication["assets"].as_array().unwrap().contains(&entry));
+            assert!(sums.lines().any(|line| line == format!("{hash}  {name}")));
+        }
+    }
 
     #[test]
     fn failed_or_incomplete_browser_reports_cannot_qualify_a_packet() {

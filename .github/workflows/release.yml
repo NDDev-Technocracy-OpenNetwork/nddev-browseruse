@@ -16,6 +16,7 @@ jobs:
   publish:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
+    environment: crx-release
     timeout-minutes: 20
     permissions:
       actions: read
@@ -26,7 +27,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Read publication requirements
-        run: cargo run --locked --package nddev-browseruse-tools -- release-requirements
+        run: |
+          cargo install --locked --path tools --root .tools
+          .tools/bin/nddev-browseruse-tools release-requirements
       - name: Retrieve exact verified dev artifacts
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         with:
@@ -82,8 +85,14 @@ jobs:
               }
             }
             fs.writeFileSync(path.join(input, 'evidence.json'), JSON.stringify(evidence));
-      - name: Assemble the tested packets without an application rebuild
-        run: cargo run --locked --package nddev-browseruse-tools -- release-assemble "$RUNNER_TEMP/release-input" "$RUNNER_TEMP/release-output"
+      - name: Assemble the tested packets and sign the managed extension
+        env:
+          NDDEV_BROWSERUSE_CRX_SIGNING_KEY: ${{ secrets.NDDEV_BROWSERUSE_CRX_SIGNING_KEY }}
+          NDDEV_BROWSERUSE_CRX_UPDATE_URL: ${{ vars.NDDEV_BROWSERUSE_CRX_UPDATE_URL }}
+        run: |
+          export -n NDDEV_BROWSERUSE_CRX_SIGNING_KEY
+          printf '%s' "$NDDEV_BROWSERUSE_CRX_SIGNING_KEY" |
+            .tools/bin/nddev-browseruse-tools release-assemble "$RUNNER_TEMP/release-input" "$RUNNER_TEMP/release-output"
       - name: Reconcile draft, verify uploaded bytes and publish
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         with:
@@ -142,6 +151,12 @@ jobs:
                 body: fs.readFileSync(path.join(input, 'release-notes.md'), 'utf8') + '\n' + generated.data.body
               });
             }
+            const contentType = name => {
+              if (name.endsWith('.crx')) return 'application/x-chrome-extension';
+              if (name.endsWith('.xml')) return 'application/xml';
+              if (name.endsWith('.json')) return 'application/json';
+              return 'application/octet-stream';
+            };
             const allowed = new Set(plan.assets.map(asset => asset.name));
             if (release.data.assets.some(asset => !allowed.has(asset.name))) throw new Error('Unexpected existing release asset');
             for (const asset of plan.assets) {
@@ -150,19 +165,22 @@ jobs:
                 throw new Error('Local publication asset changed');
               }
               const existing = release.data.assets.find(item => item.name === asset.name);
-              if (existing && existing.size === asset.size && existing.digest === `sha256:${asset.sha256}`) continue;
+              if (existing && existing.size === asset.size && existing.digest === `sha256:${asset.sha256}`
+                  && existing.content_type === contentType(asset.name)) continue;
               if (!release.data.draft) throw new Error('Published asset conflict; never overwrite a published release');
               if (existing) await github.rest.repos.deleteReleaseAsset({...context.repo, asset_id: existing.id});
               await github.rest.repos.uploadReleaseAsset({
                 ...context.repo, release_id: release.data.id, name: asset.name, data: bytes,
-                headers: {'content-type': asset.name.endsWith('.json') ? 'application/json' : 'application/octet-stream'}
+                headers: {'content-type': contentType(asset.name)}
               });
             }
             const current = (await github.rest.repos.getRelease({...context.repo, release_id: release.data.id})).data;
             if (current.assets.length !== plan.assets.length) throw new Error('Incomplete release');
             for (const asset of plan.assets) {
               const remote = current.assets.find(item => item.name === asset.name);
-              if (!remote || remote.size !== asset.size) throw new Error('Published asset size mismatch');
+              if (!remote || remote.size !== asset.size || remote.content_type !== contentType(asset.name)) {
+                throw new Error('Published asset size or media type mismatch');
+              }
               const response = await fetch(`${context.apiUrl}/repos/${context.repo.owner}/${context.repo.repo}/releases/assets/${remote.id}`, {
                 headers: {
                   accept: 'application/octet-stream',

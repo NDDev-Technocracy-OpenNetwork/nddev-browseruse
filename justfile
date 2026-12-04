@@ -66,3 +66,8 @@ package-store output:
 [group('browser')]
 store-materials captures output:
     {{ tools }} store-materials {{ quote(captures) }} {{ quote(output) }}
+
+# Regenerates a mirror feed for an immutable, verified managed CRX.
+[group('browser')]
+update-xml crx codebase output:
+    {{ tools }} update-xml {{ quote(crx) }} --codebase {{ quote(codebase) }} {{ quote(output) }}

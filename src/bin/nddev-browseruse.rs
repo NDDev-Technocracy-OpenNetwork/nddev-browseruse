@@ -32,7 +32,7 @@ const USAGE: &str = "usage:
   nddev-browseruse [--device <name>] -s <project> recorder frame <id> [--offset <ms>] [--recording <id>]
   nddev-browseruse [--device <name>] -s <project> activity [--all] [--type <type>] [--errors] [--grep <text>] [--exec <id>] [--last <n, at most 10000>] [--full]
   nddev-browseruse [--device <name>] -s <project> activity body <sha256>
-  nddev-browseruse install --bun <path> --executor <path> (--browser <chrome|chrome-beta|chrome-dev|chrome-canary|chrome-for-testing|chromium|edge|edge-beta|edge-dev|brave> | --host-dir <path>) [--runtime-dir <absolute path>] [--extension-id <assigned catalog ID>]
+  nddev-browseruse install --bun <path> --executor <path> (--browser <chrome|chrome-beta|chrome-dev|chrome-canary|chrome-for-testing|chromium|edge|edge-beta|edge-dev|brave> | --host-dir <path>) [--runtime-dir <absolute path>] [--extension-id <managed or catalog ID>]
   nddev-browseruse phones
   nddev-browseruse phone serve <serial> [--socket <name>] [--observation <full|standard|off>] [--once]
   nddev-browseruse --phone <serial> <any session command above>
