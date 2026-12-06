@@ -465,10 +465,16 @@ where
     let ended = loop {
         tokio::select! {
             message = read_message(&mut input) => match message {
-                Ok(Some(body)) => match serde_json::from_slice(&body) {
+                Ok(Some(ReadMessage::Message(body))) => match serde_json::from_slice(&body) {
                     Ok(message) => host.on_extension(message),
                     Err(_) => break "invalid_frame",
                 },
+                Ok(Some(ReadMessage::Oversized)) => {
+                    if let Some(framed) = frame(br#"{"type":"frame_error","error":"frame_too_large"}"#)
+                    {
+                        let _ = host.outbound.try_send(framed);
+                    }
+                }
                 Ok(None) => break "extension_closed",
                 Err(_) => break "invalid_frame",
             },
@@ -503,37 +509,45 @@ fn bind(path: &Path) -> Result<socket::Listener, HostError> {
     Ok(listener)
 }
 
-async fn read_message<R: AsyncRead + Unpin>(reader: &mut R) -> std::io::Result<Option<Vec<u8>>> {
-    loop {
-        let mut header = [0; 4];
-        if reader.read(&mut header[..1]).await? == 0 {
-            return Ok(None);
-        }
-        reader.read_exact(&mut header[1..]).await?;
-        let length = u32::from_ne_bytes(header) as usize;
-        if length > CHROME_FROM_EXTENSION_LIMIT {
-            return Err(std::io::ErrorKind::InvalidData.into());
-        }
-        if length <= FROM_EXTENSION_LIMIT {
-            let mut body = vec![0; length];
-            reader.read_exact(&mut body).await?;
-            return Ok(Some(body));
-        }
+#[derive(Debug, PartialEq, Eq)]
+enum ReadMessage {
+    Message(Vec<u8>),
+    Oversized,
+}
 
-        // Read through the complete frame before looking for another header.
-        let mut buffer = [0; 8192];
-        let mut remaining = length;
-        while remaining != 0 {
-            let chunk = remaining.min(buffer.len());
-            reader.read_exact(&mut buffer[..chunk]).await?;
-            remaining -= chunk;
-        }
-        tracing::warn!(
-            event.name = "browser.extension.message",
-            outcome = "rejected",
-            error.type = "frame_too_large"
-        );
+async fn read_message<R: AsyncRead + Unpin>(
+    reader: &mut R,
+) -> std::io::Result<Option<ReadMessage>> {
+    let mut header = [0; 4];
+    if reader.read(&mut header[..1]).await? == 0 {
+        return Ok(None);
     }
+    reader.read_exact(&mut header[1..]).await?;
+    let length = u32::from_ne_bytes(header) as usize;
+    if length > CHROME_FROM_EXTENSION_LIMIT {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    if length <= FROM_EXTENSION_LIMIT {
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).await?;
+        return Ok(Some(ReadMessage::Message(body)));
+    }
+
+    // Read through the complete frame before looking for another header. The caller tells the
+    // extension why its frame was rejected, then framing continues at the next exact boundary.
+    let mut buffer = [0; 8192];
+    let mut remaining = length;
+    while remaining != 0 {
+        let chunk = remaining.min(buffer.len());
+        reader.read_exact(&mut buffer[..chunk]).await?;
+        remaining -= chunk;
+    }
+    tracing::warn!(
+        event.name = "browser.extension.message",
+        outcome = "rejected",
+        error.type = "frame_too_large"
+    );
+    Ok(Some(ReadMessage::Oversized))
 }
 
 /// Native messaging framing: a native-endian u32 length, then UTF-8 JSON.
@@ -1762,6 +1776,7 @@ impl Host {
                 let state = self.state();
                 Ok(Reply::Status(view::Status {
                     enabled: state.connected && state.control_block.is_none(),
+                    connected: Some(state.connected),
                     observation: Some(state.observation.as_str().to_owned()),
                     browser: state.browser.clone(),
                     extension: state.extension.clone(),
@@ -2472,7 +2487,7 @@ impl Host {
         {
             return Err(Refusal::Timeout);
         }
-        if release && opened && !terminal {
+        if release && opened && !terminal && self.state().connected {
             self.release_browser(project, life, close_tabs, false)
                 .await?;
             self.release_cdp(life);
@@ -2959,7 +2974,7 @@ mod tests {
         let mut reader = framed.as_slice();
         assert_eq!(
             read_message(&mut reader).await.unwrap().unwrap(),
-            br#"{"type":"hello"}"#
+            ReadMessage::Message(br#"{"type":"hello"}"#.to_vec())
         );
         assert!(read_message(&mut reader).await.unwrap().is_none());
         assert!(frame(&vec![b' '; TO_EXTENSION_LIMIT + 1]).is_none());
@@ -2994,6 +3009,9 @@ mod tests {
         let mut count = None;
         let mut index = 0;
         while let Some(message) = read_message(&mut reader).await.unwrap() {
+            let ReadMessage::Message(message) = message else {
+                panic!("part must be a message")
+            };
             assert!(message.len() <= TO_EXTENSION_LIMIT);
             let part: Value = serde_json::from_slice(&message).unwrap();
             assert_eq!(

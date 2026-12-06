@@ -42,6 +42,7 @@ class Browser {
   readonly sessions = new Set<number>();
   readonly held = new Map<number, ReturnType<typeof deferred>>();
   readonly failingDetach = new Set<number>();
+  readonly heldDetach = new Map<number, ReturnType<typeof deferred>>();
   // Every detach the worker attempted, whether Chrome accepted it or not.
   readonly detachAttempts: number[] = [];
   // Commands that fail, and commands whose answer waits, by method.
@@ -79,9 +80,13 @@ class Browser {
   // The action badge as the worker last set it, and messages from the extension's own pages.
   badge = "";
   readonly popup = new Event();
+  readonly storageChanged = new Event();
+  readonly alarms = new Event();
+  readonly alarmCreated: (number | undefined)[] = [];
   // The owner's stored settings, an answer of local storage that waits, and the browser start
   // and install events the worker listens to.
   stored: Record<string, unknown> = { consentRevision: 1 };
+  managedStored: Record<string, unknown> = {};
   hostVersion = "0.2.7";
   aboutHeld: ReturnType<typeof deferred> | undefined;
   manifest: { version: string; key?: string } = { version: "0.0.4" };
@@ -189,11 +194,22 @@ class Browser {
             }
           },
         },
+        managed: {
+          get: async () => ({ ...this.managedStored }),
+        },
+        onChanged: this.storageChanged,
         session: {
           get: async () => ({ groups: this.groups, ...this.sessionStorage }),
           set: async (values: Record<string, unknown>) =>
             Object.assign(this.sessionStorage, values),
         },
+      },
+      alarms: {
+        create: async (_name: string, options?: { delayInMinutes?: number }) => {
+          this.alarmCreated.push(options?.delayInMinutes);
+        },
+        clear: async () => true,
+        onAlarm: this.alarms,
       },
       action: {
         setBadgeText: async ({ text }: { text: string }) => {
@@ -265,8 +281,10 @@ class Browser {
           this.move(id, -1);
           this.afterUngroup?.(id);
         },
-        update: async (id: number, change?: { active?: boolean }) => {
+        update: async (id: number, change?: { active?: boolean; autoDiscardable?: boolean }) => {
           if (change?.active) this.focus.push(`tab ${id}`);
+          if (change?.autoDiscardable !== undefined)
+            this.actions.push(`discardable ${id} ${change.autoDiscardable}`);
           return this.tab(id);
         },
         remove: async (id: number) => {
@@ -316,6 +334,7 @@ class Browser {
         },
         detach: async ({ tabId }: Session) => {
           this.detachAttempts.push(tabId);
+          await this.heldDetach.get(tabId)?.promise;
           if (this.failingDetach.has(tabId)) throw new Error("Detach failed.");
           if (!this.sessions.delete(tabId)) throw new Error("Debugger is not attached.");
           this.actions.push(`detach ${tabId}`);
@@ -421,6 +440,7 @@ const fixtureConfig = {
   privateSitesLimit: 256,
   awakeIdleMs: 20000,
   setupTimeoutMs: 10000,
+  commandTimeoutMs: 100,
   ownerReplyMs: 15000,
   ownerRequestsLimit: 32,
   refreshMs: 2000,
@@ -2134,3 +2154,105 @@ test("popup requests share a bounded budget and replies release it", async () =>
   });
   expect(await next).toMatchObject({ lines: [] });
 });
+
+test("ordinary command, release and detach failures are bounded and reconnect still answers", async () => {
+  const { browser, send } = await worker({ p: P }, [[1, P]]);
+  await send({ type: "claim", group: "p" })();
+  const heldCommand = deferred();
+  browser.heldCommands.set("Runtime.evaluate", heldCommand);
+  const command = send({
+    type: "cdp",
+    group: "p",
+    tab: 1,
+    method: "Runtime.evaluate",
+    params: { expression: "1" },
+  });
+  await until(() => browser.commands.some((entry) => entry.startsWith("Runtime.evaluate 1")));
+  const release = send({ type: "release", group: "p", close: false });
+  const [commandAnswer, releaseAnswer] = await Promise.all([command(), release()]);
+  expect(["timeout", "target_closed"]).toContain(commandAnswer.error?.code);
+  expect(releaseAnswer.result).toEqual({ released: true });
+  expect(browser.sessions.size).toBe(0);
+
+});
+
+test("a removed control tab abandons only its generation, preserves sites and permits replacement", async () => {
+  const { browser, send } = await worker({ p: P }, [[1, P]]);
+  await send({ type: "claim", group: "p" })();
+  const anchor = [...browser.tabs.values()].find((tab) => tab.url.includes("group.html#"));
+  if (!anchor) throw new Error("control tab missing");
+  browser.tabs.delete(anchor.id);
+  browser.events.tabsRemoved.fire(anchor.id);
+  await Bun.sleep(30);
+  expect(browser.tabs.has(1)).toBe(true);
+  expect(browser.actions).not.toContain("remove 1");
+  const closed = await send({ type: "release", group: "p", close: true })();
+  expect(closed.result ?? closed.error).toBeDefined();
+  expect(browser.tabs.has(1)).toBe(true);
+  browser.claimGroups.push(P);
+  expect((await send({ type: "claim", group: "p" })()).result).toBeDefined();
+});
+
+test("managed policy gates control, overrides local choices and reverts when removed", async () => {
+  const browser = new Browser({}, []);
+  browser.stored = { consentRevision: 0, enabled: true, observation: "full" };
+  browser.managedStored = {
+    enabled: false,
+    observation: "standard",
+    enterpriseConsent: true,
+    consentRevision: 1,
+  };
+  await boot(browser);
+  expect(await popup(browser, { type: "get" })).toMatchObject({
+    enabled: false,
+    consentRequired: false,
+    managedControl: true,
+    managedObservation: true,
+    managedPolicy: true,
+  });
+  browser.managedStored = {};
+  browser.storageChanged.fire({}, "managed");
+  await Bun.sleep(30);
+  const reverted = await popup(browser, { type: "get" });
+  expect(reverted.managedControl).not.toBe(true);
+  expect(reverted.managedObservation).not.toBe(true);
+  expect(browser.posted.filter((message) => message.type === "control")).not.toHaveLength(0);
+});
+
+test("empty and invalid managed storage keep the normal interactive consent gate", async () => {
+  for (const managedStored of [
+    {},
+    { enterpriseConsent: true, consentRevision: 0 },
+    { enabled: "yes" },
+  ]) {
+    const browser = new Browser({}, []);
+    browser.stored = {};
+    browser.managedStored = managedStored;
+    await boot(browser);
+    expect(await popup(browser, { type: "get" })).toMatchObject({
+      enabled: false,
+      consentRequired: true,
+    });
+    expect(browser.posted.some((message) => message.type === "control" && message.enabled)).toBe(
+      false,
+    );
+  }
+});
+
+test("observation off answers recent locally without a host journal request", async () => {
+  const { browser, send } = await worker({ p: P }, [[1, P]]);
+  await send({ type: "claim", group: "p" })();
+  await popup(browser, { type: "accept", profile: "off" });
+  const before = browser.posted.filter((message) => message.type === "journal").length;
+  expect(await popup(browser, { type: "recent", tab: 1 })).toEqual({ lines: [] });
+  expect(browser.posted.filter((message) => message.type === "journal")).toHaveLength(before);
+});
+
+test("owned tabs disable discarding on attach and restore it on release", async () => {
+  const { browser, send } = await worker({ p: P }, [[1, P]]);
+  await send({ type: "claim", group: "p" })();
+  expect(browser.actions).toContain("discardable 1 false");
+  await send({ type: "release", group: "p", close: false })();
+  expect(browser.actions).toContain("discardable 1 true");
+});
+

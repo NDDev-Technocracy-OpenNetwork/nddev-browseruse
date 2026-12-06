@@ -428,6 +428,7 @@ mod tests {
             Refusal::PermissionRequired,
             Refusal::StaleDocument,
             Refusal::Timeout,
+            Refusal::ManagedPolicy,
         ] {
             let wire = serde_json::to_value(refusal).unwrap();
             assert_eq!(wire, refusal.code());
@@ -444,7 +445,8 @@ mod tests {
             Some(ExtensionEvent {
                 name: "browser.target.reattached",
                 outcome: "ok",
-                error: None
+                error: None,
+                method: None,
             })
         );
         assert_eq!(
@@ -452,7 +454,13 @@ mod tests {
                 .map(|event| event.error),
             Some(Some("reattach_limit"))
         );
+        assert_eq!(
+            event(serde_json::json!({ "type": "telemetry", "event": "browser.target.reattached", "outcome": "rejected", "error": "setup_failed", "method": "Page.enable" }))
+                .and_then(|event| event.method),
+            Some("Page.enable".to_owned())
+        );
         for refused in [
+            serde_json::json!({ "type": "telemetry", "event": "browser.target.reattached", "outcome": "rejected", "error": "setup_failed", "method": "https://x.test/" }),
             serde_json::json!({ "type": "telemetry", "event": "browser.page.visited", "outcome": "ok" }),
             serde_json::json!({ "type": "telemetry", "event": "browser.target.reattached", "outcome": "ok", "url": "https://x.test/" }),
             serde_json::json!({ "type": "telemetry", "event": "browser.target.reattached", "outcome": "rejected", "error": "https://x.test/" }),

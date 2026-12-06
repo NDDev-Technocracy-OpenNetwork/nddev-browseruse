@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 #[serde(deny_unknown_fields)]
 pub struct Status {
     pub enabled: bool,
+    /// Whether the browser extension is connected to this host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connected: Option<bool>,
     /// The owner's observation profile: full, standard or off (docs/observability.md).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observation: Option<String>,
@@ -134,6 +137,7 @@ mod tests {
     fn healthy_status_omits_executor_fields_and_unhealthy_status_serializes_them() {
         let healthy = Status {
             enabled: true,
+            connected: Some(true),
             observation: Some("full".into()),
             browser: "Chrome/159.0.0.0".into(),
             extension: "0.2.11".into(),

@@ -71,7 +71,7 @@ export function Popup({ config }: { config: FrontendConfig }) {
         apply(value);
         if (value.consentRequired || !value.connected) return;
         const activity =
-          value.observation === "full"
+          value.observation !== "off"
             ? (chrome.runtime.sendMessage({ type: "recent", tab: forTab }) as Promise<Recent>)
             : Promise.resolve({ lines: [] } as Recent);
         const [steps, record] = await Promise.all([

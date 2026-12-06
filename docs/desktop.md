@@ -37,7 +37,10 @@ untouched. `--keep-tabs` retains the pages in a marked group. An abandoned sessi
 five minutes without work; a running execution or active recording suspends that lease.
 Merely looking at analytics does not renew it.
 Losing the native host also ends its groups. Closing, moving or navigating the service tab ends
-its old group while preserving a tab the owner took back.
+its old group while preserving a tab the owner took back. Such a generation is
+recorded as abandoned: its verified site tabs are never deleted later, the old
+identity cannot wedge ownership recovery, and a new live generation may replace it.
+The ownership inventory reports it as `abandoned` until the generation is retired.
 
 Recovery uses a bounded local registry together with a unique service tab, including after
 browser group IDs change. Conflicting or duplicated markers preserve the browser area and refuse
@@ -64,7 +67,10 @@ recording's capture at its configured maximum duration even if no more frames ar
 
 ## Browsers
 
-`install --browser` registers the host for one browser's user profile root:
+`install --browser` registers the host for one browser's user profile root. It
+can be repeated to register several supported browser channels in one command;
+each registration is validated before use and independent failures are reported
+rather than silently ignored:
 
 | Name | Browser |
 |---|---|
@@ -241,9 +247,41 @@ just update-xml /absolute/nddev-browseruse-VERSION.crx \
 Check the applied policy in `chrome://policy`, the installed ID and version in
 `chrome://extensions`, and the native handshake with `nddev-browseruse status`.
 Chrome installs and updates the extension with Developer Mode off. A fresh
-managed installation has separate extension storage and requires the owner's
-consent before control starts. For migration from the unpacked ID, drain the
-old sessions before switching and accept the disclosure in the managed popup.
+managed installation has separate extension storage. Without enterprise consent
+policy it requires the owner's consent before control starts, exactly as an
+unmanaged installation does.
+
+The extension also declares Chrome managed storage. An administrator can publish
+this optional schema-validated policy beside force installation:
+
+```json
+{
+  "enabled": true,
+  "observation": "standard",
+  "enterpriseConsent": true,
+  "consentRevision": 1
+}
+```
+
+`enabled` and `observation`, when present, are enforced over the owner's local
+choices. `enterpriseConsent` applies only with a `consentRevision` greater than
+or equal to the extension's current disclosure revision. The popup keeps a
+non-blocking "Managed by organization policy" notice and locks the overridden
+controls; it never silently changes or deletes the owner's stored choices, and
+the local choices apply again when the policy is removed. Empty managed storage,
+an unmanaged installation, absent managed-storage support and a normal Chrome
+Web Store installation keep the same explicit consent gate as before. Policy
+changes are read live through `chrome.storage.onChanged` in the `managed` area.
+
+`nddev-browseruse status` reports the additive `control_block`,
+`consent_required` and `managed_policy` diagnostics when the extension supplies
+them. `status --explain` (or `doctor`) adds a short remediation explanation for
+a disconnected extension, consent, the owner's switch, managed policy and an
+executor startup failure.
+
+For migration from the unpacked ID, drain the old sessions before switching and,
+when no valid enterprise consent policy exists, accept the disclosure in the
+managed popup.
 
 A staged Chrome update pauses new session admission while existing sessions can
 finish and close. The extension reloads after the host acknowledges the drain.

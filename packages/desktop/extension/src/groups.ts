@@ -430,8 +430,26 @@ export class Groups {
     return entry;
   }
 
+  private async closeAbandoned(project: string, digest: string): Promise<boolean> {
+    const abandoned = [...this.identities.values()].find(
+      (identity) =>
+        identity.project === project &&
+        this.recovery.get(identity.id) === digest &&
+        this.abandoned.has(identity.id),
+    );
+    if (!abandoned) return false;
+    this.closed.set(digest, project);
+    for (const oldest of this.closed.keys()) {
+      if (this.closed.size <= this.limits.groupsLimit) break;
+      this.closed.delete(oldest);
+    }
+    await this.persistMembers();
+    return true;
+  }
+
   async reclaim(project: string, digest: string): Promise<void> {
     if (this.closed.get(digest) === project) return;
+    if (await this.closeAbandoned(project, digest)) return;
     const entry = await this.recoveryBinding(project, digest);
     if (this.closed.get(digest) === project) return;
     if (!entry || entry.live) throw new Error("group_ownership_conflict");
@@ -442,6 +460,7 @@ export class Groups {
 
   async closeGeneration(project: string, digest: string): Promise<void> {
     if (this.closed.get(digest) === project) return;
+    if (await this.closeAbandoned(project, digest)) return;
     const entry = await this.recoveryBinding(project, digest);
     if (this.closed.get(digest) === project) return;
     if (!entry) throw new CleanupUnconfirmed();

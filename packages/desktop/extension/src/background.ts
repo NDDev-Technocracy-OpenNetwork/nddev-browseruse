@@ -27,6 +27,9 @@ const OBSERVATION = "observation";
 const CONSENT = "consentRevision";
 let config: FrontendConfig;
 let badgeColors: BadgeColors | undefined;
+let localConsented = false;
+let localEnabled = true;
+let localObservation: Observation;
 let consented = false;
 let desiredEnabled = true;
 let desiredObservation: Observation;
@@ -132,7 +135,7 @@ async function wake(tab: number): Promise<void> {
 async function rest(tab: number, state: Awake): Promise<void> {
   if (awake.get(tab) !== state || !state.on || state.agent) return;
   state.on = false;
-  await chrome.debugger.sendCommand({ tabId: tab }, "Page.stopScreencast").catch(() => undefined);
+  await command({ tabId: tab }, "Page.stopScreencast").catch(() => undefined);
 }
 
 // A tab's debugger session ended or was replaced, and its screencast with it.
@@ -177,6 +180,7 @@ type HostRequest =
   | ({ type: "recorded"; request: number } & OwnerRecording)
   | { type: "grouped"; request: number; status?: GroupStatus | null; error?: string }
   | { type: "incompatible"; id?: undefined; contract: number }
+  | { type: "frame_error"; id?: undefined; error: string }
   | { type: "journaled"; id?: undefined; request: number; lines: string[] }
   | { type: "about"; id?: undefined; version: string; commit: string }
   | { type: "features"; id?: undefined; batches?: boolean };
@@ -191,6 +195,7 @@ type Answered = Exclude<
   | { type: "recorded" }
   | { type: "grouped" }
   | { type: "incompatible" }
+  | { type: "frame_error" }
   | { type: "journaled" }
   | { type: "about" }
   | { type: "features" }
@@ -322,19 +327,24 @@ function managedConsent(policy: ManagedPolicy): boolean {
   );
 }
 
+function applyManagedOverlay(): void {
+  desiredEnabled = managedPolicy.enabled ?? localEnabled;
+  desiredObservation = managedPolicy.observation ?? localObservation;
+  consented = managedConsent(managedPolicy) || localConsented;
+}
+
 async function readPolicy(): Promise<void> {
   const local = await chrome.storage.local.get([ENABLED, OBSERVATION, PRIVATE, CONSENT]);
   const managed = await chrome.storage.managed?.get?.().catch(() => ({}));
   managedPolicy = managedValues(managed);
-  desiredEnabled = managedPolicy.enabled ?? local[ENABLED] !== false;
-  consented = managedConsent(managedPolicy) || local[CONSENT] === config.consentRevision;
+  localEnabled = local[ENABLED] !== false;
+  localConsented = local[CONSENT] === config.consentRevision;
+  localObservation =
+    OBSERVATIONS.find((profile) => profile === local[OBSERVATION]) ?? config.initialObservation;
   privateSites = Array.isArray(local[PRIVATE])
     ? (local[PRIVATE] as unknown[]).filter((site): site is string => typeof site === "string")
     : [];
-  desiredObservation =
-    managedPolicy.observation ??
-    OBSERVATIONS.find((profile) => profile === local[OBSERVATION]) ??
-    config.initialObservation;
+  applyManagedOverlay();
 }
 
 async function load(): Promise<void> {
@@ -628,6 +638,8 @@ function connect(): void {
     } else if (message.type === "features") {
       batches = message.batches === true;
       retry = 1000;
+    } else if (message.type === "frame_error") {
+      // The host already rejected the oversized frame with its own fixed diagnostic.
     } else if (message.type === "incompatible") {
       // The host speaks another contract: nothing an agent asks can work until one is updated.
       hostContract = message.contract;
@@ -984,9 +996,7 @@ async function dispatch(message: Answered): Promise<unknown> {
           state.agent = true;
           if (state.on) {
             state.on = false;
-            await chrome.debugger
-              .sendCommand({ tabId: message.tab }, "Page.stopScreencast")
-              .catch(() => undefined);
+            await command({ tabId: message.tab }, "Page.stopScreencast").catch(() => undefined);
             still();
           }
         } else {
@@ -1626,11 +1636,9 @@ async function pin(tab: number): Promise<void> {
   // Agent code reaches the pin as `globalThis.nddevPinnedElemN` too: the page's own world gets that
   // one name, only once the owner pinned.
   if (number > 0) {
-    await chrome.debugger
-      .sendCommand({ tabId: tab }, "Runtime.evaluate", {
-        expression: `globalThis.nddevPinnedElem${number} = document.querySelector('[data-nddev-pin="${number}"]')`,
-      })
-      .catch(() => undefined);
+    await command({ tabId: tab }, "Runtime.evaluate", {
+      expression: `globalThis.nddevPinnedElem${number} = document.querySelector('[data-nddev-pin="${number}"]')`,
+    }).catch(() => undefined);
   }
   await chrome.notifications.create(id, {
     type: "basic",
@@ -1703,18 +1711,16 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
       const child = String(fields.sessionId);
       ignored.add(child);
       report("browser.target.restricted");
-      void chrome.debugger
-        .sendCommand(source, "Target.detachFromTarget", { sessionId: child })
-        .catch(() => undefined);
+      void command(source, "Target.detachFromTarget", { sessionId: child }).catch(() => undefined);
       return;
     }
   }
   if (method === "Target.detachedFromTarget" && ignored.delete(String(fields.sessionId))) return;
   // The worker's own screencast frames go nowhere: they are answered and dropped.
   if (method === "Page.screencastFrame" && !source.sessionId && !awake.get(tab)?.agent) {
-    void chrome.debugger
-      .sendCommand(source, "Page.screencastFrameAck", { sessionId: fields.sessionId })
-      .catch(() => undefined);
+    void command(source, "Page.screencastFrameAck", { sessionId: fields.sessionId }).catch(
+      () => undefined,
+    );
     return;
   }
   if (method === "Page.downloadWillBegin") announce(tab, fields);
@@ -1731,8 +1737,8 @@ chrome.debugger.onDetach.addListener((source, reason) => {
   const live = reason === "target_closed" && usable(tab) && !reattaching.has(tab);
   if (live && restore.mayReattach(tab, Date.now())) {
     const attempt = admitted(attachment.life, reattach(tab, attachment))
-      .then(({ outcome, error }) => {
-        report("browser.target.reattached", error);
+      .then(({ outcome, error, method }) => {
+        report("browser.target.reattached", error, method);
         settle(tab, attachment, reason, outcome);
         return outcome === "restored";
       })
@@ -1757,6 +1763,7 @@ type Outcome = "restored" | "gone" | "held";
 type Reattached = {
   outcome: Outcome;
   error?: "attach_failed" | "target_changed" | "setup_failed";
+  method?: string;
 };
 
 // Agents lose a tab that was not restored. A session this worker still holds is never counted as
@@ -1792,6 +1799,7 @@ async function reattach(tab: number, attachment: Attachment): Promise<Reattached
     return { outcome: "gone", error: "attach_failed" };
   }
   let error: "attach_failed" | "target_changed" | "setup_failed" = "attach_failed";
+  let failedMethod: string | undefined;
   // A session of this worker exists from here on. It ends only through a detach that resolved or
   // Chrome's own report, never because a step failed.
   const step = async <T>(work: () => Promise<T>): Promise<T> => {
@@ -1825,7 +1833,7 @@ async function reattach(tab: number, attachment: Attachment): Promise<Reattached
     );
     if (replayed.essential) {
       error = "setup_failed";
-      report("browser.target.reattached", "setup_failed", replayed.failed[0]);
+      failedMethod = replayed.failed[0];
       throw new Refusal("target_closed");
     }
     await step(() => remember(tab, current));
@@ -1835,7 +1843,7 @@ async function reattach(tab: number, attachment: Attachment): Promise<Reattached
     // tab belongs to another attachment, the session is not this worker's to detach.
     if (attachment.ended || attached.get(tab) !== attachment) return { outcome: "gone", error };
     const outcome = (await detachTab(tab)) ? ("gone" as const) : ("held" as const);
-    return { outcome, error };
+    return { outcome, error, ...(failedMethod === undefined ? {} : { method: failedMethod }) };
   }
 }
 
@@ -1960,20 +1968,23 @@ async function applyPolicy(): Promise<void> {
 
 async function setObservation(profile: Observation): Promise<void> {
   // Revocation reaches the host immediately. A failed save must never restore collection.
-  desiredObservation = profile;
+  localObservation = profile;
+  applyManagedOverlay();
   await applyPolicy();
   await chrome.storage.local.set({ [OBSERVATION]: profile });
 }
 
 async function accept(profile: Observation): Promise<void> {
   await chrome.storage.local.set({ [CONSENT]: config.consentRevision, [OBSERVATION]: profile });
-  desiredObservation = profile;
-  consented = true;
+  localObservation = profile;
+  localConsented = true;
+  applyManagedOverlay();
   await applyPolicy();
 }
 
 async function setEnabled(value: boolean): Promise<void> {
-  desiredEnabled = value;
+  localEnabled = value;
+  applyManagedOverlay();
   await applyPolicy();
   await chrome.storage.local.set({ [ENABLED]: value });
   if (!port) connect();
@@ -2083,7 +2094,7 @@ async function recent(tab: number | undefined): Promise<OwnerRecent> {
   const held = usable(id);
   if (!held) return { error: "no_agent_tab" };
   if (!port) return { error: "extension_unavailable" };
-  if (observation !== "full") return { lines: [] };
+  if (observation === "off") return { lines: [] };
   if (recorded.size + journaled.size + grouped.size >= config.ownerRequestsLimit)
     return { error: "busy" };
   const request = ++journals;

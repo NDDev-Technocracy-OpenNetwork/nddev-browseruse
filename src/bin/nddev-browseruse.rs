@@ -16,7 +16,8 @@ const USAGE: &str = "usage:
   nddev-browseruse config [--runtime-dir <absolute path>] [--default-device <name>] [--default-phone <serial>] [--adb-server <host:port>]
   nddev-browseruse skill
   nddev-browseruse devices
-  nddev-browseruse [--device <name>] status
+  nddev-browseruse [--device <name>] status [--explain]
+  nddev-browseruse [--device <name>] doctor
   nddev-browseruse [--device <name>] capabilities
   nddev-browseruse [--device <name>] update
   nddev-browseruse [--device <name>] session new <project>
@@ -418,6 +419,36 @@ fn refused(code: &str, message: &str) -> ExitCode {
 }
 
 #[cfg(any(unix, windows))]
+fn status_explanation(status: &nddev_browseruse::view::Status) -> Vec<&'static str> {
+    let mut explanation = Vec::new();
+    if status.connected == Some(false) {
+        explanation.push("The browser extension is disconnected; start the browser with the admitted extension or reinstall the native registration.");
+    }
+    if status.compatible == Some(false) {
+        explanation
+            .push("The host and extension speak different contracts; update the older side.");
+    }
+    match status.control_block.as_deref() {
+        Some("managed_policy") => explanation.push("Administrator extension policy disables browser control; change the managed policy or contact the administrator."),
+        Some("permission_required") => explanation.push("The owner's extension switch is off; enable browser control in the extension popup."),
+        Some("consent_required") => explanation.push("The owner has not accepted the current disclosure; open the extension popup and review consent."),
+        _ => {}
+    }
+    if status.consent_required == Some(true)
+        && status.control_block.as_deref() != Some("consent_required")
+    {
+        explanation.push("Consent is still required before collection or control starts.");
+    }
+    if status.executor_ready == Some(false) {
+        explanation.push("The configured executor runtime cannot start; reinstall or repair the configured Bun runtime.");
+    }
+    if explanation.is_empty() && status.enabled {
+        explanation.push("Browser control is enabled and the extension is connected.");
+    }
+    explanation
+}
+
+#[cfg(any(unix, windows))]
 fn transport(name: &str) -> Result<device::Transport, ExitCode> {
     let devices = device::Devices::load().map_err(|error| {
         refused(
@@ -777,19 +808,29 @@ async fn client(words: &[&str]) -> ExitCode {
             .capabilities(cancellation)
             .await
             .map(|value| print(&value)),
-        ["status"] => match client.status(cancellation.clone()).await {
-            Ok(mut status) => {
-                let capabilities = client.capabilities(cancellation).await.ok();
-                status.group_control = Some(capabilities.as_ref().is_some_and(|c| c.group_control));
-                status.terminal_groups =
-                    Some(capabilities.as_ref().is_some_and(|c| c.terminal_groups));
-                status.orphan_cleanup =
-                    Some(capabilities.as_ref().is_some_and(|c| c.orphan_cleanup));
-                print(&status);
-                Ok(())
+        _ if matches!(words, ["status"] | ["status", "--explain"] | ["doctor"]) => {
+            let explain = !matches!(words, ["status"]);
+            match client.status(cancellation.clone()).await {
+                Ok(mut status) => {
+                    let capabilities = client.capabilities(cancellation).await.ok();
+                    status.group_control =
+                        Some(capabilities.as_ref().is_some_and(|c| c.group_control));
+                    status.terminal_groups =
+                        Some(capabilities.as_ref().is_some_and(|c| c.terminal_groups));
+                    status.orphan_cleanup =
+                        Some(capabilities.as_ref().is_some_and(|c| c.orphan_cleanup));
+                    if explain {
+                        let mut value = serde_json::to_value(&status).unwrap_or_default();
+                        value["explanation"] = serde_json::json!(status_explanation(&status));
+                        print(&value);
+                    } else {
+                        print(&status);
+                    }
+                    Ok(())
+                }
+                Err(error) => Err(error),
             }
-            Err(error) => Err(error),
-        },
+        }
         ["update"] => client.update(cancellation).await.map(|(reload, restart)| {
             print(&serde_json::json!({ "reload": reload, "restart": restart }))
         }),
@@ -1117,7 +1158,7 @@ fn install_host(words: &[&str]) -> ExitCode {
     let installed = (|| {
         let host = std::env::current_exe().map_err(|_| nddev_browseruse::IoError::Unavailable)?;
         let mut installations = Vec::new();
-        for (browser, directory) in directories {
+        for (_browser, directory) in directories {
             let directory = directory?;
             let installation = install::install_with_options(
                 &host,
@@ -1129,7 +1170,7 @@ fn install_host(words: &[&str]) -> ExitCode {
             )?;
             #[cfg(windows)]
             install::register(
-                browser.ok_or(nddev_browseruse::IoError::InvalidConfiguration)?,
+                _browser.ok_or(nddev_browseruse::IoError::InvalidConfiguration)?,
                 &installation.manifest,
             )?;
             installations.push(installation);

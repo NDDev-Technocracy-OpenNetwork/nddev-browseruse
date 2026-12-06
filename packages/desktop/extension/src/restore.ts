@@ -240,12 +240,13 @@ export class Restore {
         essential ||= ESSENTIAL_SETUP.has(command.method);
         break;
       }
+      let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         const result = await Promise.race([
           send(command.method, command.params),
-          new Promise((_, reject) =>
-            setTimeout(() => reject(new Error("replay_timeout")), remaining),
-          ),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error("replay_timeout")), remaining);
+          }),
         ]);
         if (command.method === "Page.addScriptToEvaluateOnNewDocument")
           command.scriptIdentifier = (result as { identifier?: string }).identifier;
@@ -255,6 +256,8 @@ export class Restore {
           essential = true;
           break;
         }
+      } finally {
+        clearTimeout(timer);
       }
     }
     return { failed, essential };

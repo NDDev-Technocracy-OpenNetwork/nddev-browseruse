@@ -519,6 +519,13 @@ fn an_oversized_native_message_leaves_two_sessions_and_the_port_available() {
     output.read_exact(&mut reply).unwrap();
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&reply).unwrap()["type"],
+        "frame_error"
+    );
+    output.read_exact(&mut length).unwrap();
+    let mut reply = vec![0; u32::from_ne_bytes(length) as usize];
+    output.read_exact(&mut reply).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&reply).unwrap()["type"],
         "about"
     );
 
