@@ -9,7 +9,7 @@
     "typescript": "6.0.3"
   },
   "overrides": {
-    "cross-spawn": "7.1.1",
+    "cross-spawn": "8.0.0",
     "js-yaml": "file:./vendor/js-yaml"
   }
 }
