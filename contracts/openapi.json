@@ -139,6 +139,24 @@
           "hostUpdateRequired": {
             "type": "boolean"
           },
+          "managedControl": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "managedObservation": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "managedPolicy": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "observation": {
             "$ref": "#/components/schemas/Observation"
           },
@@ -505,6 +523,7 @@
           "privateSitesLimit",
           "awakeIdleMs",
           "setupTimeoutMs",
+          "commandTimeoutMs",
           "ownerReplyMs",
           "ownerRequestsLimit",
           "refreshMs",
@@ -533,6 +552,12 @@
             "type": "integer",
             "format": "int32",
             "description": "Maximum events in one native-message batch, per extension connection.",
+            "minimum": 0
+          },
+          "commandTimeoutMs": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Milliseconds for one ordinary browser command or a whole reattach replay.",
             "minimum": 0
           },
           "consentRevision": {
@@ -981,7 +1006,8 @@
           "closing",
           "orphaned",
           "quarantined",
-          "kept"
+          "kept",
+          "abandoned"
         ]
       },
       "RecorderSettings": {

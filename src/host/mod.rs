@@ -173,6 +173,8 @@ const CONTRACT: u64 = crate::protocol::VERSION as u64;
 struct State {
     connected: bool,
     control_block: Option<Refusal>,
+    consent_required: bool,
+    managed_policy: bool,
     /// The contract the connected extension announced; only [`CONTRACT`] is admitted.
     contract: Option<u64>,
     extension: String,
@@ -709,6 +711,7 @@ fn control_block(message: &Value) -> Option<Refusal> {
         Some("host_unavailable") => Some(Refusal::HostUnavailable),
         Some("extension_unavailable") => Some(Refusal::ExtensionUnavailable),
         Some("consent_required") => Some(Refusal::ConsentRequired),
+        Some("managed_policy") => Some(Refusal::ManagedPolicy),
         Some("permission_required") => Some(Refusal::PermissionRequired),
         // Older workers only send the effective enabled flag.
         _ if message["enabled"].as_bool() == Some(true) => None,
@@ -938,7 +941,7 @@ impl Host {
                 Some(event) => match event.error {
                     None => tracing::info!(event.name = event.name, outcome = event.outcome),
                     Some(error) => {
-                        tracing::warn!(event.name = event.name, outcome = event.outcome, error.type = error)
+                        tracing::warn!(event.name = event.name, outcome = event.outcome, error.type = error, cdp.method = event.method.as_deref().unwrap_or(""))
                     }
                 },
                 None => {
@@ -950,6 +953,8 @@ impl Host {
                 let first = !state.connected;
                 state.connected = true;
                 state.control_block = control_block(&message);
+                state.consent_required = message["consentRequired"].as_bool() == Some(true);
+                state.managed_policy = message["managedPolicy"].as_bool() == Some(true);
                 state.contract = message["contract"].as_u64();
                 state.downloads = message["downloads"].as_bool() == Some(true);
                 state.parts = message["parts"].as_bool() == Some(true);
@@ -1028,7 +1033,11 @@ impl Host {
             Some("observation") => {
                 self.observe(observation::Observation::parse(&message["profile"]))
             }
-            Some("control") => self.on_control(control_block(&message)),
+            Some("control") => self.on_control(
+                control_block(&message),
+                message["consentRequired"].as_bool(),
+                message["managedPolicy"].as_bool(),
+            ),
             Some("record") => {
                 let host = self.clone();
                 tokio::spawn(async move { host.record(&message).await });
@@ -1475,9 +1484,20 @@ impl Host {
     }
 
     /// A policy block immediately denies new work. The owned sweep drains existing sessions.
-    fn on_control(&self, block: Option<Refusal>) {
+    fn on_control(
+        &self,
+        block: Option<Refusal>,
+        consent_required: Option<bool>,
+        managed_policy: Option<bool>,
+    ) {
         let mut state = self.state();
         state.control_block = block;
+        if let Some(value) = consent_required {
+            state.consent_required = value;
+        }
+        if let Some(value) = managed_policy {
+            state.managed_policy = value;
+        }
         if let Some(reason) = block {
             Self::seal(&mut state, reason);
         }
@@ -1758,6 +1778,9 @@ impl Host {
                     }),
                     compatible: (state.connected && state.contract != Some(CONTRACT))
                         .then_some(false),
+                    control_block: state.control_block.map(|reason| reason.code().to_owned()),
+                    consent_required: state.connected.then_some(state.consent_required),
+                    managed_policy: state.connected.then_some(state.managed_policy),
                     executor_ready: runtime_error.map(|_| false),
                     executor_error: runtime_error.map(|error| error.code().to_owned()),
                     group_control: None,
@@ -2430,7 +2453,12 @@ impl Host {
                     .map_err(|_| Refusal::ExecutorUnavailable)?;
             }
         };
-        tokio::time::timeout(EXTENSION_REPLY, drained)
+        let drain_deadline = if self.state().connected {
+            EXTENSION_REPLY
+        } else {
+            Duration::from_millis(250)
+        };
+        tokio::time::timeout(drain_deadline, drained)
             .await
             .map_err(|_| Refusal::Timeout)??;
         // An unacknowledged old browser action forbids project replacement.

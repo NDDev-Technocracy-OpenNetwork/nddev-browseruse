@@ -23,6 +23,9 @@
   "linkMismatch": {
     "message": "需要更新"
   },
+  "managedPolicy": {
+    "message": "由组织策略管理"
+  },
   "mismatch": {
     "message": "请将扩展和本地宿主更新到兼容的版本。"
   },

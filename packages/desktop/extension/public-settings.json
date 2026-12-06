@@ -17,6 +17,7 @@
   "privateSitesLimit": 256,
   "awakeIdleMs": 20000,
   "setupTimeoutMs": 10000,
+  "commandTimeoutMs": 30000,
   "ownerReplyMs": 15000,
   "ownerRequestsLimit": 32,
   "refreshMs": 2000,

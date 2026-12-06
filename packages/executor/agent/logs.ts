@@ -5,6 +5,7 @@ import { consoleText, shortSource, shortUrl } from "./format";
 import { matches, type Search } from "./text";
 
 const LIMIT = 5000;
+const NOTICES_LIMIT = 64;
 
 type Log = { entries: string[]; read: number };
 const logs = new WeakMap<Page, Log>();
@@ -44,8 +45,10 @@ export function attach(page: Page, context: BrowserContext, keys: (page: Page) =
   });
   page.on("pageerror", (error) => {
     push(`[pageerror] ${consoleText([error.message])}`);
-    if (keys(page).length > 0)
+    if (keys(page).length > 0) {
       notices.push(`[PAGE ERROR] ${shortUrl(page.url())}: ${error.message}`);
+      if (notices.length > NOTICES_LIMIT) notices.shift();
+    }
   });
   page.on("popup", (popup) => {
     if (keys(page).length === 0) return;
@@ -53,6 +56,7 @@ export function attach(page: Page, context: BrowserContext, keys: (page: Page) =
     notices.push(
       `[WARNING] New page opened from ${shortUrl(page.url())} (index ${index}, initial url: ${shortUrl(popup.url())}); it is context.pages()[${index}]`,
     );
+    if (notices.length > NOTICES_LIMIT) notices.shift();
   });
   // A page the agent's own code closed needs no warning: the agent knows, and every cleanup
   // would print one. Only a page the owner, the site or the browser closed is news.
@@ -69,6 +73,7 @@ export function attach(page: Page, context: BrowserContext, keys: (page: Page) =
     notices.push(
       `[WARNING] Page closed (url: ${shortUrl(page.url())}) for ${names}. Assign an open page to ${names.split(", ")[0]} before using it again, for example with await context.newPage().`,
     );
+    if (notices.length > NOTICES_LIMIT) notices.shift();
   });
 }
 

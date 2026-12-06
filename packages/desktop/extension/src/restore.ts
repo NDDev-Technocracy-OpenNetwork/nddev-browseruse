@@ -64,6 +64,12 @@ function effect(method: string, params: object | undefined): Effect {
 export const MAX_REATTACHES = 5;
 export const REATTACH_WINDOW_MS = 5_000;
 
+const ESSENTIAL_SETUP = new Set([
+  "Page.enable",
+  "Runtime.enable",
+  "Page.addScriptToEvaluateOnNewDocument",
+]);
+
 const REPLAYED_SETTERS = new Set([
   "Page.setLifecycleEventsEnabled",
   "Page.setInterceptFileChooserDialog",
@@ -217,23 +223,39 @@ export class Restore {
     return result;
   }
 
-  // Replays the recorded setup in order. One rejected command must not drop the tab; the failed
-  // methods are returned.
+  // Replays the recorded setup in order within one total budget. Essential setup fails closed:
+  // the first failure ends the replay and the caller detaches instead of reporting a usable tab.
   async replay(
     tab: number,
     send: (method: string, params?: object) => Promise<unknown>,
-  ): Promise<string[]> {
+    budgetMs: number,
+  ): Promise<{ failed: string[]; essential: boolean }> {
     const failed: string[] = [];
+    let essential = false;
+    const deadline = Date.now() + budgetMs;
     for (const command of this.sessions.get(tab)?.setup.values() ?? []) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        failed.push(command.method);
+        essential ||= ESSENTIAL_SETUP.has(command.method);
+        break;
+      }
       try {
-        const result = await send(command.method, command.params);
+        const result = await Promise.race([
+          send(command.method, command.params),
+          new Promise((_, reject) => setTimeout(() => reject(new Error("replay_timeout")), remaining)),
+        ]);
         if (command.method === "Page.addScriptToEvaluateOnNewDocument")
           command.scriptIdentifier = (result as { identifier?: string }).identifier;
       } catch {
         failed.push(command.method);
+        if (ESSENTIAL_SETUP.has(command.method)) {
+          essential = true;
+          break;
+        }
       }
     }
-    return failed;
+    return { failed, essential };
   }
 }
 

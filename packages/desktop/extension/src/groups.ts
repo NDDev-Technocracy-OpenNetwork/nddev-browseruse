@@ -24,7 +24,8 @@ type OwnershipEvent =
   | "quarantined"
   | "close_requested"
   | "closed"
-  | "kept";
+  | "kept"
+  | "abandoned";
 
 export class CleanupUnconfirmed extends Error {}
 
@@ -36,6 +37,7 @@ export class Groups {
   private readonly anchors = new Map<string, number>();
   private readonly members = new Map<string, Set<number>>();
   private readonly kept = new Set<string>();
+  private readonly abandoned = new Set<string>();
   private readonly recovery = new Map<string, string>();
   private readonly closed = new Map<string, string>();
   private readonly orphaned = new Map<string, number>();
@@ -85,6 +87,7 @@ export class Groups {
           schema: 1,
           groups: [...this.identities.values()],
           kept: [...this.kept],
+          abandoned: [...this.abandoned],
           recovery: Object.fromEntries(this.recovery),
           recordedTabs: Object.fromEntries(this.recordedTabs),
         },
@@ -110,6 +113,7 @@ export class Groups {
     const chrome = this.browser;
     const stored: unknown = (await chrome.storage.local.get(STORAGE))[STORAGE];
     if (stored !== undefined) {
+      const registry = stored as Record<string, unknown>;
       if (
         typeof stored !== "object" ||
         stored === null ||
@@ -118,37 +122,47 @@ export class Groups {
         !("groups" in stored) ||
         !Array.isArray(stored.groups) ||
         stored.groups.length > this.limits.groupsLimit
-      )
-        throw new Error("invalid_group_registry");
-      for (const value of stored.groups) {
-        if (
-          typeof value !== "object" ||
-          value === null ||
-          !("id" in value) ||
-          typeof value.id !== "string" ||
-          !/^[a-f0-9]{32}$/.test(value.id) ||
-          this.identities.has(value.id) ||
-          !("project" in value) ||
-          !validProject(value.project) ||
-          !("createdAtMs" in value) ||
-          !Number.isSafeInteger(value.createdAtMs) ||
-          Number(value.createdAtMs) < 0
-        )
-          throw new Error("invalid_group_registry");
-        this.identities.set(value.id, {
-          id: value.id,
-          project: value.project,
-          createdAtMs: Number(value.createdAtMs),
-          ...("device" in value && validDevice(value.device) ? { device: value.device } : {}),
-        });
+      ) {
+        this.failed();
+      } else {
+        for (const value of stored.groups) {
+          if (
+            typeof value !== "object" ||
+            value === null ||
+            !("id" in value) ||
+            typeof value.id !== "string" ||
+            !/^[a-f0-9]{32}$/.test(value.id) ||
+            this.identities.has(value.id) ||
+            !("project" in value) ||
+            !validProject(value.project) ||
+            !("createdAtMs" in value) ||
+            !Number.isSafeInteger(value.createdAtMs) ||
+            Number(value.createdAtMs) < 0
+          ) {
+            this.failed();
+            continue;
+          }
+          this.identities.set(value.id, {
+            id: value.id,
+            project: value.project,
+            createdAtMs: Number(value.createdAtMs),
+            ...("device" in value && validDevice(value.device) ? { device: value.device } : {}),
+          });
+        }
       }
-      if ("kept" in stored && Array.isArray(stored.kept)) {
-        for (const id of stored.kept) {
+      if ("kept" in registry && Array.isArray(registry.kept)) {
+        for (const id of registry.kept) {
           if (typeof id === "string" && this.identities.has(id)) this.kept.add(id);
         }
       }
-      if ("recovery" in stored && typeof stored.recovery === "object" && stored.recovery !== null) {
-        for (const [id, digest] of Object.entries(stored.recovery)) {
+      if ("abandoned" in registry && Array.isArray(registry.abandoned)) {
+        for (const id of registry.abandoned) {
+          if (typeof id === "string" && this.identities.has(id) && !this.kept.has(id))
+            this.abandoned.add(id);
+        }
+      }
+      if ("recovery" in registry && typeof registry.recovery === "object" && registry.recovery !== null) {
+        for (const [id, digest] of Object.entries(registry.recovery)) {
           if (
             this.identities.has(id) &&
             typeof digest === "string" &&
@@ -158,11 +172,11 @@ export class Groups {
         }
       }
       if (
-        "recordedTabs" in stored &&
-        typeof stored.recordedTabs === "object" &&
-        stored.recordedTabs !== null
+        "recordedTabs" in registry &&
+        typeof registry.recordedTabs === "object" &&
+        registry.recordedTabs !== null
       ) {
-        for (const [id, count] of Object.entries(stored.recordedTabs)) {
+        for (const [id, count] of Object.entries(registry.recordedTabs)) {
           if (
             this.identities.has(id) &&
             typeof count === "number" &&
@@ -248,12 +262,18 @@ export class Groups {
 
   live(project: string): GroupIdentity | undefined {
     return [...this.bindings.values()].find(
-      (binding) => binding.live && binding.identity.project === project && !binding.finishing,
+      (binding) =>
+        binding.live &&
+        binding.identity.project === project &&
+        !binding.finishing &&
+        !this.abandoned.has(binding.identity.id),
     )?.identity;
   }
 
   owns(id: string | undefined, tab: number): boolean {
-    return id !== undefined && this.members.get(id)?.has(tab) === true;
+    return (
+      id !== undefined && !this.abandoned.has(id) && this.members.get(id)?.has(tab) === true
+    );
   }
 
   private provesAnchor(id: string, tab: number | undefined): boolean {
@@ -374,7 +394,9 @@ export class Groups {
           identity,
           state: this.kept.has(id)
             ? "kept"
-            : anchors.length > 1 ||
+            : this.abandoned.has(id)
+              ? "abandoned"
+              : anchors.length > 1 ||
                 this.conflicts.has(id) ||
                 !this.provesAnchor(id, anchor?.id) ||
                 area === undefined
@@ -476,7 +498,8 @@ export class Groups {
       throw new Error("group_ownership_conflict");
     if (
       [...this.identities.values()].some(
-        (identity) => identity.project === project && !this.kept.has(identity.id),
+        (identity) =>
+          identity.project === project && !this.kept.has(identity.id) && !this.abandoned.has(identity.id),
       )
     )
       throw new Error("group_ownership_conflict");
@@ -493,24 +516,41 @@ export class Groups {
     await this.persist();
     this.members.set(identity.id, new Set());
     await this.persistMembers();
-    const tab = await chrome.tabs.create({
-      url: `${chrome.runtime.getURL(PAGE)}#${identity.id}`,
-      active: false,
-    });
-    if (tab.id === undefined) throw new Error("group_unavailable");
-    // Chrome can still report about:blank until the requested control page commits. Its tab ID
-    // is already reserved for the owner, including group events emitted before group() returns.
-    this.anchors.set(identity.id, tab.id);
-    await this.persistMembers();
-    const group = await chrome.tabs.group({ tabIds: [tab.id] });
-    const binding = { identity, group, anchor: tab.id, live: true };
-    this.bindings.set(identity.id, binding);
-    this.groups.set(project, group);
-    await chrome.tabGroups.update(group, { title: project, color: "cyan", collapsed: false });
-    this.event(identity, "group_created");
+    try {
+      const tab = await chrome.tabs.create({
+        url: `${chrome.runtime.getURL(PAGE)}#${identity.id}`,
+        active: false,
+      });
+      if (tab.id === undefined) throw new Error("group_unavailable");
+      // Chrome can still report about:blank until the requested control page commits. Its tab ID
+      // is already reserved for the owner, including group events emitted before group() returns.
+      this.anchors.set(identity.id, tab.id);
+      await this.persistMembers();
+      const group = await chrome.tabs.group({ tabIds: [tab.id] });
+      const binding = { identity, group, anchor: tab.id, live: true };
+      this.bindings.set(identity.id, binding);
+      this.groups.set(project, group);
+      await chrome.tabGroups.update(group, { title: project, color: "cyan", collapsed: false });
+      this.event(identity, "group_created");
+    } catch (error) {
+      await this.abandon(identity.id);
+      throw error;
+    }
+  }
+
+  private async abandon(id: string): Promise<void> {
+    if (this.kept.has(id) || this.abandoned.has(id)) return;
+    this.abandoned.add(id);
+    const binding = this.bindings.get(id);
+    if (binding) binding.live = false;
+    this.orphaned.delete(id);
+    const identity = this.identities.get(id);
+    if (identity) this.event(identity, "abandoned");
+    await this.persist().catch(this.failed);
   }
 
   async closeId(id: string, closeTabs: boolean): Promise<void> {
+    if (this.abandoned.has(id)) return;
     const binding = this.bindings.get(id);
     if (binding) await this.finish(binding, closeTabs);
   }
@@ -632,7 +672,7 @@ export class Groups {
     if (!binding || binding.finishing) return;
     if (this.kept.has(binding.identity.id)) return;
     this.stop(binding.identity.project, binding.identity.id);
-    void this.finish(binding, true).catch(this.failed);
+    void this.abandon(binding.identity.id);
   }
 
   moved(tab: number, group: number): void {
@@ -651,7 +691,7 @@ export class Groups {
     )
       return;
     this.stop(binding.identity.project, binding.identity.id);
-    void this.finish(binding, true).catch(this.failed);
+    void this.abandon(binding.identity.id);
   }
 
   navigated(tab: number, url: string): void {
@@ -665,7 +705,7 @@ export class Groups {
     )
       return;
     this.stop(binding.identity.project, binding.identity.id);
-    void this.finish(binding, true).catch(this.failed);
+    void this.abandon(binding.identity.id);
   }
 
   async recover(): Promise<void> {
@@ -679,6 +719,7 @@ export class Groups {
             !binding.live &&
             this.provesAnchor(id, binding.anchor) &&
             !this.kept.has(id) &&
+            !this.abandoned.has(id) &&
             since !== undefined &&
             Date.now() - since >= this.limits.orphanGraceMs
           );

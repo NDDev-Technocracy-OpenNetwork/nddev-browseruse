@@ -48,6 +48,9 @@ export type BrowserStatus = {
     host?: Build | null;
     hostContract?: number | null;
     hostUpdateRequired: boolean;
+    managedControl?: boolean | null;
+    managedObservation?: boolean | null;
+    managedPolicy?: boolean | null;
     observation: Observation;
     privateSites: Array<string>;
     site?: string | null;
@@ -161,6 +164,10 @@ export type FrontendConfig = {
      * Maximum events in one native-message batch, per extension connection.
      */
     batchEvents: number;
+    /**
+     * Milliseconds for one ordinary browser command or a whole reattach replay.
+     */
+    commandTimeoutMs: number;
     /**
      * Monotonic revision of the prominent disclosure accepted in this browser profile.
      */
@@ -314,7 +321,7 @@ export type OwnerRecording = {
     recording?: boolean | null;
 };
 
-export type OwnershipState = 'active' | 'idle' | 'closing' | 'orphaned' | 'quarantined' | 'kept';
+export type OwnershipState = 'active' | 'idle' | 'closing' | 'orphaned' | 'quarantined' | 'kept' | 'abandoned';
 
 export type RecorderSettings = {
     frameBytes: number;

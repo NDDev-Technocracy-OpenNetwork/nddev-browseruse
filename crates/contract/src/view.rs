@@ -21,6 +21,15 @@ pub struct Status {
     /// until one of them is updated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compatible: Option<bool>,
+    /// Stable reason browser control is unavailable, when the extension reported one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control_block: Option<String>,
+    /// Whether the connected extension still waits for interactive consent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consent_required: Option<bool>,
+    /// Whether administrator-managed extension policy is present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed_policy: Option<bool>,
     /// False when the host's configured executor runtime cannot start. Omitted when healthy so
     /// older clients receive the unchanged Status shape.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -134,6 +143,9 @@ mod tests {
                 commit: "0000000".into(),
             }),
             compatible: None,
+            control_block: None,
+            consent_required: None,
+            managed_policy: None,
             executor_ready: None,
             executor_error: None,
             group_control: None,

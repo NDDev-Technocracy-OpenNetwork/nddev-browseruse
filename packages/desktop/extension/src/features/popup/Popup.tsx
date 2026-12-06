@@ -17,6 +17,13 @@ const descriptions = {
   off: "observationOff",
 };
 const profiles: Observation[] = ["full", "standard", "off"];
+function withTimeout<T>(answer: Promise<T>, ms: number): Promise<T> {
+  return Promise.race([
+    answer,
+    new Promise<T>((_, reject) => setTimeout(() => reject(new Error("request_timeout")), ms + 500)),
+  ]);
+}
+
 const refused: Record<string, string> = {
   no_agent_tab: "refusedNoAgentTab",
   session_not_found: "refusedSession",
@@ -63,8 +70,12 @@ export function Popup({ config }: { config: FrontendConfig }) {
         if (!held.mounted || revision !== held.revision) return;
         apply(value);
         if (value.consentRequired || !value.connected) return;
+        const activity =
+          value.observation === "full"
+            ? (chrome.runtime.sendMessage({ type: "recent", tab: forTab }) as Promise<Recent>)
+            : Promise.resolve({ lines: [] } as Recent);
         const [steps, record] = await Promise.all([
-          chrome.runtime.sendMessage({ type: "recent", tab: forTab }) as Promise<Recent>,
+          activity,
           initial || latest.current.recording.recording
             ? (chrome.runtime.sendMessage({
                 type: "record",
@@ -107,7 +118,10 @@ export function Popup({ config }: { config: FrontendConfig }) {
     held.revision++;
     setBusy(true);
     try {
-      const value: unknown = await chrome.runtime.sendMessage({ ...message, tab: forTab });
+      const value: unknown = await withTimeout(
+        chrome.runtime.sendMessage({ ...message, tab: forTab }),
+        config.ownerReplyMs,
+      );
       if (held.mounted) {
         if (record) {
           latest.current.recording = value as OwnerRecording;
@@ -128,6 +142,9 @@ export function Popup({ config }: { config: FrontendConfig }) {
   const mismatch = status?.hostContract !== undefined || status?.hostUpdateRequired === true;
   const link = mismatch ? "mismatch" : !status?.connected ? "down" : status.enabled ? "ok" : "off";
   const consent = status?.consentRequired ?? true;
+  const managed = status?.managedPolicy === true;
+  const managedControl = status?.managedControl === true;
+  const managedObservation = status?.managedObservation === true;
   const profile = status?.observation ?? "standard";
   const agentTab = Boolean(status?.group);
   const activeRecording = recording.recording === true;
@@ -186,6 +203,9 @@ export function Popup({ config }: { config: FrontendConfig }) {
           {t("setupLink")}
         </a>
       </p>
+      <p id="managed" className="notice" hidden={!managed}>
+        {t("managedPolicy")}
+      </p>
       <section id="consent" aria-labelledby="consent-title" hidden={!consent}>
         <h2 id="consent-title">{t("consentTitle")}</h2>
         <div className="consent-copy">
@@ -232,7 +252,7 @@ export function Popup({ config }: { config: FrontendConfig }) {
             role="switch"
             aria-checked={status?.enabled ?? false}
             aria-labelledby="control-title"
-            disabled={busy || consent || !status}
+            disabled={busy || consent || !status || managedControl}
             onClick={() => void change({ type: "set", enabled: !status?.enabled })}
           />
         </div>
@@ -246,7 +266,7 @@ export function Popup({ config }: { config: FrontendConfig }) {
                 type="button"
                 data-profile={value}
                 aria-pressed={value === profile}
-                disabled={busy || consent || !status}
+                disabled={busy || consent || !status || managedObservation}
                 onClick={() => void change({ type: "observe", profile: value })}
               >
                 {t(value)}

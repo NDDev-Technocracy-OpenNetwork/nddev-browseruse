@@ -23,6 +23,9 @@
   "linkMismatch": {
     "message": "يلزم تحديث"
   },
+  "managedPolicy": {
+    "message": "تدارها سياسة المؤسسة"
+  },
   "mismatch": {
     "message": "حدّث الإضافة والمضيف المحلي إلى إصدارين متوافقين."
   },

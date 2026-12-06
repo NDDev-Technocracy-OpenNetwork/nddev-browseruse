@@ -30,6 +30,13 @@ let badgeColors: BadgeColors | undefined;
 let consented = false;
 let desiredEnabled = true;
 let desiredObservation: Observation;
+type ManagedPolicy = {
+  enabled?: boolean;
+  observation?: Observation;
+  enterpriseConsent?: boolean;
+  consentRevision?: number;
+};
+let managedPolicy: ManagedPolicy = {};
 let hostReady = false;
 let policyGeneration = 0;
 let policyDrain: Promise<void> = Promise.resolve();
@@ -87,13 +94,18 @@ const SHOT_CSS =
 // for a recording, replaces it while it runs.
 
 const AWAKE = { format: "jpeg", quality: 1, maxWidth: 8, maxHeight: 8, everyNthFrame: 600 };
-type Awake = { timer: ReturnType<typeof setTimeout> | undefined; on: boolean; agent: boolean };
+type Awake = {
+  timer: ReturnType<typeof setTimeout> | undefined;
+  on: boolean;
+  agent: boolean;
+  focused: boolean;
+};
 const awake = new Map<number, Awake>();
 
 function awakeOf(tab: number): Awake {
   let state = awake.get(tab);
   if (!state) {
-    state = { timer: undefined, on: false, agent: false };
+    state = { timer: undefined, on: false, agent: false, focused: false };
     awake.set(tab, state);
   }
   return state;
@@ -103,9 +115,16 @@ async function wake(tab: number): Promise<void> {
   const state = awakeOf(tab);
   clearTimeout(state.timer);
   state.timer = setTimeout(() => void rest(tab, state), config.awakeIdleMs);
+  if (!state.focused) {
+    await command({ tabId: tab }, "Emulation.setFocusEmulationEnabled", { enabled: true })
+      .then(() => {
+        state.focused = true;
+      })
+      .catch(() => undefined);
+  }
   if (state.on || state.agent) return;
   state.on = true;
-  await chrome.debugger.sendCommand({ tabId: tab }, "Page.startScreencast", AWAKE).catch(() => {
+  await command({ tabId: tab }, "Page.startScreencast", AWAKE).catch(() => {
     state.on = false;
   });
 }
@@ -236,14 +255,14 @@ const reattaching = new Map<number, Promise<boolean>>();
 // Child sessions of restricted targets, detached as they appear; their events never reach agents.
 const ignored = new Set<string>();
 
-// Sends one command; setup commands get a deadline.
+// Sends one command; every command gets a finite deadline.
 async function command(
   target: chrome.debugger.DebuggerSession,
   method: string,
   params?: object,
 ): Promise<unknown> {
   const sent = chrome.debugger.sendCommand(target, method, params);
-  if (!SETUP.has(method)) return sent;
+  const setup = SETUP.has(method);
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
@@ -252,12 +271,67 @@ async function command(
         timer = setTimeout(() => {
           report("browser.cdp.setup_timeout", "timeout");
           reject(new Error(`${method} got no answer; the tab may be frozen`));
-        }, config.setupTimeoutMs);
+        }, setup ? config.setupTimeoutMs : config.commandTimeoutMs);
       }),
     ]);
   } finally {
     clearTimeout(timer);
   }
+}
+
+// A detach can outlive the renderer it waits on. A timeout means the session may still exist,
+// so the attachment stays held instead of being reported ended.
+async function detachTab(tab: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      chrome.debugger.detach({ tabId: tab }).then(
+        () => true,
+        () => false,
+      ),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), config.setupTimeoutMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function managedValues(value: unknown): ManagedPolicy {
+  if (typeof value !== "object" || value === null) return {};
+  const input = value as Record<string, unknown>;
+  const observation = OBSERVATIONS.find((profile) => profile === input.observation);
+  return {
+    ...(typeof input.enabled === "boolean" ? { enabled: input.enabled } : {}),
+    ...(observation ? { observation } : {}),
+    ...(input.enterpriseConsent === true ? { enterpriseConsent: true } : {}),
+    ...(Number.isSafeInteger(input.consentRevision) && Number(input.consentRevision) >= 0
+      ? { consentRevision: Number(input.consentRevision) }
+      : {}),
+  };
+}
+
+function managedConsent(policy: ManagedPolicy): boolean {
+  return (
+    policy.enterpriseConsent === true &&
+    (policy.consentRevision ?? 0) >= (config?.consentRevision ?? 0)
+  );
+}
+
+async function readPolicy(): Promise<void> {
+  const local = await chrome.storage.local.get([ENABLED, OBSERVATION, PRIVATE, CONSENT]);
+  const managed = await chrome.storage.managed?.get?.().catch(() => ({}));
+  managedPolicy = managedValues(managed);
+  desiredEnabled = managedPolicy.enabled ?? local[ENABLED] !== false;
+  consented = managedConsent(managedPolicy) || local[CONSENT] === config.consentRevision;
+  privateSites = Array.isArray(local[PRIVATE])
+    ? (local[PRIVATE] as unknown[]).filter((site): site is string => typeof site === "string")
+    : [];
+  desiredObservation =
+    managedPolicy.observation ??
+    OBSERVATIONS.find((profile) => profile === local[OBSERVATION]) ??
+    config.initialObservation;
 }
 
 async function load(): Promise<void> {
@@ -270,14 +344,7 @@ async function load(): Promise<void> {
   )) as BadgeColors;
   const install = await chrome.management.getSelf().catch(() => undefined);
   development = install?.installType === "development";
-  const local = await chrome.storage.local.get([ENABLED, OBSERVATION, PRIVATE, CONSENT]);
-  desiredEnabled = local[ENABLED] !== false;
-  consented = local[CONSENT] === config.consentRevision;
-  privateSites = Array.isArray(local[PRIVATE])
-    ? (local[PRIVATE] as unknown[]).filter((site): site is string => typeof site === "string")
-    : [];
-  desiredObservation =
-    OBSERVATIONS.find((profile) => profile === local[OBSERVATION]) ?? config.initialObservation;
+  await readPolicy();
   const session = await chrome.storage.session.get(GROUPS);
   groups = new Map(Object.entries((session[GROUPS] ?? {}) as Record<string, number>));
   managedGroups = new Groups(
@@ -471,23 +538,45 @@ type ReportedError =
   | "target_changed"
   | "reattach_limit"
   | "timeout"
-  | "cleanup_failed";
+  | "cleanup_failed"
+  | "setup_failed";
 
 // One event about this worker's own Chrome work for the host's telemetry: a fixed name, an
 // outcome and a fixed error type, never anything of a page.
-function report(event: Reported, error?: ReportedError): void {
+function report(event: Reported, error?: ReportedError, method?: string): void {
   const outcome = error === undefined ? "ok" : error === "timeout" ? "error" : "rejected";
-  send(
-    error === undefined
-      ? { type: "telemetry", event, outcome }
-      : { type: "telemetry", event, outcome, error },
-  );
+  send({
+    type: "telemetry",
+    event,
+    outcome,
+    ...(error === undefined ? {} : { error }),
+    ...(method === undefined ? {} : { method }),
+  });
 }
 
 // The parts of one larger message arrive back to back; together they are at most this long.
 
+const RECONNECT_ALARM = "nddev-reconnect";
+let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+
+function scheduleReconnect(): void {
+  clearTimeout(reconnectTimer);
+  if (retry < 30_000) {
+    reconnectTimer = setTimeout(connect, retry);
+    return;
+  }
+  // MV3 service workers cannot keep a long timer alive. The durable alarm survives suspension.
+  void chrome.alarms?.create(RECONNECT_ALARM, { delayInMinutes: retry / 60_000 });
+}
+
+chrome.alarms?.onAlarm.addListener((alarm) => {
+  if (alarm.name === RECONNECT_ALARM && !port) connect();
+});
+
 function connect(): void {
   if (port) return;
+  clearTimeout(reconnectTimer);
+  void chrome.alarms?.clear(RECONNECT_ALARM);
   const next = chrome.runtime.connectNative(HOST);
   port = next;
   // The message being joined on this connection: its parts so far and their length.
@@ -530,10 +619,12 @@ function connect(): void {
     else if (message.type === "about") {
       hostBuild = { version: message.version, commit: message.commit };
       hostReady = compatibleHost(message.version);
+      if (hostReady) retry = 1000;
       void applyPolicy();
       void aboutReply?.();
     } else if (message.type === "features") {
       batches = message.batches === true;
+      retry = 1000;
     } else if (message.type === "incompatible") {
       // The host speaks another contract: nothing an agent asks can work until one is updated.
       hostContract = message.contract;
@@ -566,10 +657,10 @@ function connect(): void {
     enabled = false;
     observation = "off";
     for (const life of lives.values()) managedGroups.orphan(life.owner);
+    scheduleReconnect();
     void detachAll()
       .then(badge)
-      .catch(() => report("browser.group.cleanup", "cleanup_failed"))
-      .finally(() => setTimeout(connect, retry));
+      .catch(() => report("browser.group.cleanup", "cleanup_failed"));
     retry = Math.min(retry * 2, 60_000);
   });
   publishedControl = controlBlock();
@@ -582,6 +673,8 @@ function connect(): void {
     userAgent: navigator.userAgent,
     enabled: false,
     controlBlock: publishedControl,
+    consentRequired: !consented,
+    managedPolicy: Object.keys(managedPolicy).length > 0,
     // The host takes agent downloads' files from this worker (see `downloads` below).
     downloads: chrome.downloads !== undefined,
     // The host may send a message larger than Chrome passes in parts this worker joins.
@@ -644,7 +737,6 @@ async function reloadFor(version: string, connection: chrome.runtime.Port): Prom
 }
 
 async function handle(message: Answered, connection: chrome.runtime.Port): Promise<void> {
-  retry = 1000;
   // Request IDs belong to one native connection, including replies after browser work settles.
   const answer = (reply: object) => port !== connection || send(reply);
   try {
@@ -1095,9 +1187,9 @@ async function dispatch(message: Answered): Promise<unknown> {
         const tab = await chrome.tabs.get(id).catch(() => undefined);
         if (!tab || !inLife(id, held.life, tab) || usable(id) !== held) continue;
         // The current main-frame loader identifies the document agents see now.
-        const tree = (await chrome.debugger
-          .sendCommand({ tabId: id }, "Page.getFrameTree")
-          .catch(() => undefined)) as { frameTree?: { frame?: { loaderId?: string } } } | undefined;
+        const tree = (await command({ tabId: id }, "Page.getFrameTree").catch(
+          () => undefined,
+        )) as { frameTree?: { frame?: { loaderId?: string } } } | undefined;
         if (usable(id) !== held) continue;
         const document = tree?.frameTree?.frame?.loaderId;
         result.push({ tab: id, url: tab.url ?? "", title: tab.title ?? "", document });
@@ -1218,6 +1310,7 @@ function attach(tab: number, life: Life): Promise<unknown> {
         attachment.pending = false;
         void badge();
         restore.startSession(tab);
+        await chrome.tabs.update(tab, { autoDiscardable: false }).catch(() => undefined);
         await remember(tab, () => usable(tab) === attachment);
       }
       if (usable(tab) !== attachment || lives.get(life.group) !== life)
@@ -1254,6 +1347,7 @@ function relinquish(tab: number, attachment: Attachment, close: boolean): Promis
       // its tab never acts, and a tab the owner took back meanwhile is detached, never closed.
       if (attachment.ended) return;
       if (attached.get(tab) !== attachment) throw new Refusal("target_closed");
+      if (!close) await chrome.tabs.update(tab, { autoDiscardable: true }).catch(() => undefined);
       if (close && !attachment.revoked && managedGroups.owns(attachment.life.owner, tab)) {
         const current = await chrome.tabs.get(tab).catch(() => undefined);
         if (
@@ -1264,8 +1358,8 @@ function relinquish(tab: number, attachment: Attachment, close: boolean): Promis
           !managedGroups.isOwnerPage(current.pendingUrl ?? current.url)
         )
           await chrome.tabs.remove(tab);
-        else await chrome.debugger.detach({ tabId: tab });
-      } else await chrome.debugger.detach({ tabId: tab });
+        else if (!(await detachTab(tab))) throw new Error("detach_timeout");
+      } else if (!(await detachTab(tab))) throw new Error("detach_timeout");
     } catch (error) {
       if (!attachment.ended) throw error;
     }
@@ -1313,7 +1407,9 @@ async function removeForeignFrames(
         target: { tabId: tab, allFrames: true },
         func: (own: string) => {
           let removed = 0;
+          let walked = 0;
           const remove = (root: Document | ShadowRoot): void => {
+            if (walked >= 5000 || removed >= 64) return;
             for (const frame of root.querySelectorAll("iframe")) {
               const source = frame.src || frame.getAttribute("src") || "";
               if (
@@ -1322,9 +1418,11 @@ async function removeForeignFrames(
               ) {
                 frame.remove();
                 removed++;
+                if (removed >= 64) return;
               }
             }
             for (const element of root.querySelectorAll("*")) {
+              if (++walked >= 5000 || removed >= 64) return;
               const shadow =
                 element instanceof HTMLElement ? chrome.dom.openOrClosedShadowRoot(element) : null;
               if (shadow) remove(shadow);
@@ -1365,7 +1463,7 @@ async function detachAll(closeTabs = false): Promise<void> {
     );
     if (attempts.some((attempt) => attempt.status === "rejected"))
       report("browser.group.cleanup", "cleanup_failed");
-    await saveGroups();
+    await saveGroups().catch(() => report("browser.group.cleanup", "cleanup_failed"));
   }
   await Promise.all([...ending].map(drained));
   await Promise.all(
@@ -1380,20 +1478,39 @@ function groupKey(groupId: number | undefined): string | undefined {
   return undefined;
 }
 
-// Moves the ghost cursor to an agent mouse event's point; it never delays or fails the event.
-// The cursor's moves of one tab, in the order the agent's mouse events came.
+// Moves the ghost cursor toward the newest agent mouse point. Rapid actions keep at most one
+// trailing update per tab instead of queuing one debugger round trip for every event.
 const cursorSteps = new Map<number, Promise<unknown>>();
+const cursorPending = new Map<number, { x: number; y: number; press: boolean }>();
 
 function point(tab: number, params: object | undefined): void {
   const { type, x, y } = (params ?? {}) as { type?: unknown; x?: unknown; y?: unknown };
-  if (typeof x !== "number" || typeof y !== "number" || !Number.isFinite(x + y)) return;
-  const expression = `${CURSOR}(${x}, ${y}, ${type === "mousePressed"})`;
-  const next = (cursorSteps.get(tab) ?? Promise.resolve())
-    .then(() => inWorld(tab, expression))
-    .catch(() => undefined);
+  if (
+    type === "mouseWheel" ||
+    typeof x !== "number" ||
+    typeof y !== "number" ||
+    !Number.isFinite(x + y)
+  )
+    return;
+  cursorPending.set(tab, { x, y, press: type === "mousePressed" });
+  if (cursorSteps.has(tab)) return;
+  const next = (async () => {
+    for (;;) {
+      const latest = cursorPending.get(tab);
+      if (!latest) return;
+      cursorPending.delete(tab);
+      const expression = `${CURSOR}(${latest.x}, ${latest.y}, ${latest.press})`;
+      await inWorld(tab, expression).catch(() => undefined);
+    }
+  })();
   cursorSteps.set(tab, next);
-  void next.then(() => {
+  void next.finally(() => {
     if (cursorSteps.get(tab) === next) cursorSteps.delete(tab);
+    if (cursorPending.has(tab) && !cursorSteps.has(tab)) point(tab, {
+      type: cursorPending.get(tab)?.press ? "mousePressed" : "mouseMoved",
+      x: cursorPending.get(tab)?.x,
+      y: cursorPending.get(tab)?.y,
+    });
   });
 }
 
@@ -1409,13 +1526,10 @@ async function inWorld(
   if (!attachment) throw new Refusal("target_closed");
   for (let attempt = 0; ; attempt++) {
     if (attachment.world === undefined) {
-      const { frameTree } = (await chrome.debugger.sendCommand(
-        { tabId: tab },
-        "Page.getFrameTree",
-      )) as {
+      const { frameTree } = (await command({ tabId: tab }, "Page.getFrameTree")) as {
         frameTree: { frame: { id: string } };
       };
-      const { executionContextId } = (await chrome.debugger.sendCommand(
+      const { executionContextId } = (await command(
         { tabId: tab },
         "Page.createIsolatedWorld",
         { frameId: frameTree.frame.id, worldName: WORLD },
@@ -1423,7 +1537,7 @@ async function inWorld(
       attachment.world = executionContextId;
     }
     try {
-      return (await chrome.debugger.sendCommand({ tabId: tab }, "Runtime.evaluate", {
+      return (await command({ tabId: tab }, "Runtime.evaluate", {
         expression,
         contextId: attachment.world,
         returnByValue,
@@ -1481,12 +1595,10 @@ async function clearOwner(tab: number): Promise<object> {
 // its two commands goes out only while `admitted` still holds.
 async function remember(tab: number, admitted: () => boolean): Promise<void> {
   if (!admitted()) return;
-  await chrome.debugger
-    .sendCommand({ tabId: tab }, "Page.addScriptToEvaluateOnNewDocument", {
-      source: CONTEXT,
-      worldName: WORLD,
-    })
-    .catch(() => undefined);
+  await command({ tabId: tab }, "Page.addScriptToEvaluateOnNewDocument", {
+    source: CONTEXT,
+    worldName: WORLD,
+  }).catch(() => undefined);
   if (!admitted()) return;
   await inWorld(tab, CONTEXT).catch(() => undefined);
 }
@@ -1639,7 +1751,10 @@ function lose(tab: number, attachment: Attachment, reason: string): void {
 // What a reattach left behind: the tab restored; no session of this worker on it; or a session
 // it attached but could neither restore nor detach. A tab not restored names why, for telemetry.
 type Outcome = "restored" | "gone" | "held";
-type Reattached = { outcome: Outcome; error?: "attach_failed" | "target_changed" };
+type Reattached = {
+  outcome: Outcome;
+  error?: "attach_failed" | "target_changed" | "setup_failed";
+};
 
 // Agents lose a tab that was not restored. A session this worker still holds is never counted as
 // ended: it stays recorded, out of agents' reach, until a detach resolves or Chrome reports its
@@ -1673,7 +1788,7 @@ async function reattach(tab: number, attachment: Attachment): Promise<Reattached
   } catch {
     return { outcome: "gone", error: "attach_failed" };
   }
-  let error: "attach_failed" | "target_changed" = "attach_failed";
+  let error: "attach_failed" | "target_changed" | "setup_failed" = "attach_failed";
   // A session of this worker exists from here on. It ends only through a detach that resolved or
   // Chrome's own report, never because a step failed.
   const step = async <T>(work: () => Promise<T>): Promise<T> => {
@@ -1700,19 +1815,23 @@ async function reattach(tab: number, attachment: Attachment): Promise<Reattached
         method: "Page.frameDetached",
         params: { frameId, reason: "remove" },
       });
-    await restore.replay(tab, (method, params) =>
-      step(() => command({ tabId: tab }, method, params)),
+    const replayed = await restore.replay(
+      tab,
+      (method, params) => step(() => command({ tabId: tab }, method, params)),
+      config.commandTimeoutMs,
     );
+    if (replayed.essential) {
+      error = "setup_failed";
+      report("browser.target.reattached", "setup_failed", replayed.failed[0]);
+      throw new Refusal("target_closed");
+    }
     await step(() => remember(tab, current));
     return { outcome: "restored" };
   } catch {
     // The cleanup acts only for this attachment: once Chrome reported its session ended, or the
     // tab belongs to another attachment, the session is not this worker's to detach.
     if (attachment.ended || attached.get(tab) !== attachment) return { outcome: "gone", error };
-    const outcome = await chrome.debugger.detach({ tabId: tab }).then(
-      () => "gone" as const,
-      () => "held" as const,
-    );
+    const outcome = (await detachTab(tab)) ? ("gone" as const) : ("held" as const);
     return { outcome, error };
   }
 }
@@ -1784,12 +1903,13 @@ function compatibleHost(version: string): boolean {
 
 function controlBlock():
   | "permission_required"
+  | "managed_policy"
   | "consent_required"
   | "extension_unavailable"
   | "host_unavailable"
   | undefined {
   if (enabled) return undefined;
-  if (!desiredEnabled) return "permission_required";
+  if (!desiredEnabled) return managedPolicy.enabled === false ? "managed_policy" : "permission_required";
   if (!consented) return "consent_required";
   if (hostContract !== undefined || (hostBuild !== undefined && !hostReady)) {
     return "extension_unavailable";
@@ -1802,7 +1922,13 @@ function publishControl(): void {
   const block = controlBlock();
   if (block === publishedControl) return;
   publishedControl = block;
-  send({ type: "control", enabled, controlBlock: block });
+  send({
+    type: "control",
+    enabled,
+    controlBlock: block,
+    consentRequired: !consented,
+    managedPolicy: Object.keys(managedPolicy).length > 0,
+  });
 }
 
 async function applyPolicy(): Promise<void> {
@@ -1818,7 +1944,7 @@ async function applyPolicy(): Promise<void> {
     // Admission and the host's policy close before awaiting a possibly slow detach.
     enabled = false;
     closeAll();
-    policyDrain = policyDrain.then(() => detachAll(true));
+    policyDrain = policyDrain.catch(() => undefined).then(() => detachAll(true));
   }
   if (!nextEnabled) publishControl();
   await policyDrain;
@@ -1953,6 +2079,7 @@ async function recent(tab: number | undefined): Promise<OwnerRecent> {
   const held = usable(id);
   if (!held) return { error: "no_agent_tab" };
   if (!port) return { error: "extension_unavailable" };
+  if (observation !== "full") return { lines: [] };
   if (recorded.size + journaled.size + grouped.size >= config.ownerRequestsLimit)
     return { error: "busy" };
   const request = ++journals;
@@ -2008,6 +2135,13 @@ async function status(tab: number | undefined): Promise<BrowserStatus> {
     observation: desiredObservation,
     connected: port !== undefined && hostBuild !== undefined,
     consentRequired: !consented,
+    ...(Object.keys(managedPolicy).length > 0
+      ? {
+          managedPolicy: true,
+          managedControl: managedPolicy.enabled !== undefined,
+          managedObservation: managedPolicy.observation !== undefined,
+        }
+      : {}),
     hostUpdateRequired: hostBuild !== undefined && !hostReady,
     ...(hostContract === undefined ? {} : { hostContract }),
     tabs: [...attached.keys()].filter(usable).length,
@@ -2019,6 +2153,17 @@ async function status(tab: number | undefined): Promise<BrowserStatus> {
     ...(group ? { group } : {}),
   };
 }
+
+chrome.storage.onChanged.addListener((_changes, area) => {
+  if (area !== "managed") return;
+  void loaded
+    .then(async () => {
+      await readPolicy();
+      await applyPolicy();
+      await badge();
+    })
+    .catch(() => undefined);
+});
 
 chrome.runtime.onMessage.addListener(
   (

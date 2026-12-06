@@ -191,6 +191,8 @@ pub enum Refusal {
     HostInterrupted,
     #[error("the browser extension is waiting for the owner to accept its consent prompt")]
     ConsentRequired,
+    #[error("agent browser control is disabled by organization policy")]
+    ManagedPolicy,
     #[error("the session is already executing")]
     Busy,
     #[error("the session or tab limit is reached")]
@@ -223,6 +225,7 @@ impl Refusal {
             Self::HostUnavailable => "host_unavailable",
             Self::HostInterrupted => "host_interrupted",
             Self::ConsentRequired => "consent_required",
+            Self::ManagedPolicy => "managed_policy",
             Self::Busy => "busy",
             Self::Capacity => "capacity",
             Self::SessionNotFound => "session_not_found",
@@ -256,11 +259,12 @@ pub fn valid_code(code: &str) -> bool {
 }
 
 /// One event the extension reports about its own Chrome work, as the host emits it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExtensionEvent {
     pub name: &'static str,
     pub outcome: &'static str,
     pub error: Option<&'static str>,
+    pub method: Option<String>,
 }
 
 const EXTENSION_EVENTS: [&str; 5] = [
@@ -271,12 +275,13 @@ const EXTENSION_EVENTS: [&str; 5] = [
     "browser.group.cleanup",
 ];
 const EXTENSION_OUTCOMES: [&str; 3] = ["ok", "rejected", "error"];
-const EXTENSION_ERRORS: [&str; 5] = [
+const EXTENSION_ERRORS: [&str; 6] = [
     "attach_failed",
     "target_changed",
     "reattach_limit",
     "timeout",
     "cleanup_failed",
+    "setup_failed",
 ];
 
 /// Accepts a telemetry message from the extension only when every field is one of the fixed names,
@@ -285,7 +290,7 @@ pub fn extension_event(message: &serde_json::Value) -> Option<ExtensionEvent> {
     let fields = message.as_object()?;
     if fields
         .keys()
-        .any(|key| !matches!(key.as_str(), "type" | "event" | "outcome" | "error"))
+        .any(|key| !matches!(key.as_str(), "type" | "event" | "outcome" | "error" | "method"))
     {
         return None;
     }
@@ -301,10 +306,26 @@ pub fn extension_event(message: &serde_json::Value) -> Option<ExtensionEvent> {
         value => Some(pick(&EXTENSION_ERRORS, value)?),
     };
     // A failure names its type; a success names none.
+    let method = match &message["method"] {
+        serde_json::Value::Null => None,
+        value => {
+            let method = value.as_str()?;
+            (method.len() <= 128
+                && method.split('.').count() == 2
+                && method
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'.'))
+            .then(|| method.to_owned())
+        }
+    };
+    if message.get("method").is_some() && method.is_none() {
+        return None;
+    }
     ((outcome == "ok") == error.is_none()).then_some(ExtensionEvent {
         name,
         outcome,
         error,
+        method,
     })
 }
 

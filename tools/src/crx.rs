@@ -310,7 +310,13 @@ fn package_with_identity(
     let default_feed = format!("{RELEASES}/latest/download/update.xml");
     let default_codebase = format!("{RELEASES}/download/v{version}/{filename}");
     let feed = https(feed_override.unwrap_or(&default_feed))?;
-    let codebase = https(&default_codebase)?;
+    // Operators mirroring an immutable release may publish it under their own generic HTTPS URL.
+    let codebase_override = std::env::var("NDDEV_BROWSERUSE_CRX_CODEBASE").unwrap_or_default();
+    let codebase = https(if codebase_override.is_empty() {
+        &default_codebase
+    } else {
+        &codebase_override
+    })?;
 
     let staging = tempfile::tempdir()?;
     let tree = staging.path().join("extension");
