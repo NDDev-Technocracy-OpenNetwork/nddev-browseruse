@@ -2170,10 +2170,11 @@ test("ordinary command, release and detach failures are bounded and reconnect st
   await until(() => browser.commands.some((entry) => entry.startsWith("Runtime.evaluate 1")));
   const release = send({ type: "release", group: "p", close: false });
   const [commandAnswer, releaseAnswer] = await Promise.all([command(), release()]);
-  expect(["timeout", "target_closed"]).toContain(commandAnswer.error?.code);
+  expect(["timeout", "target_closed"]).toContain(
+    (commandAnswer.error as { code?: string } | undefined)?.code,
+  );
   expect(releaseAnswer.result).toEqual({ released: true });
   expect(browser.sessions.size).toBe(0);
-
 });
 
 test("a removed control tab abandons only its generation, preserves sites and permits replacement", async () => {
@@ -2255,4 +2256,3 @@ test("owned tabs disable discarding on attach and restore it on release", async 
   await send({ type: "release", group: "p", close: false })();
   expect(browser.actions).toContain("discardable 1 true");
 });
-
