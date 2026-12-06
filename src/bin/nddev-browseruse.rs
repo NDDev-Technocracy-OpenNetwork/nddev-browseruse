@@ -1101,17 +1101,19 @@ fn install_host(words: &[&str]) -> ExitCode {
     if explicit_directory.is_some() && !browsers.is_empty() {
         return usage();
     }
-    let directories: Vec<(Option<install::Browser>, Result<PathBuf, nddev_browseruse::IoError>)> =
-        if let Some(directory) = explicit_directory {
-            vec![(None, Ok(directory))]
-        } else if browsers.is_empty() {
-            return usage();
-        } else {
-            browsers
-                .iter()
-                .map(|browser| (Some(*browser), install::host_directory(*browser)))
-                .collect()
-        };
+    let directories: Vec<(
+        Option<install::Browser>,
+        Result<PathBuf, nddev_browseruse::IoError>,
+    )> = if let Some(directory) = explicit_directory {
+        vec![(None, Ok(directory))]
+    } else if browsers.is_empty() {
+        return usage();
+    } else {
+        browsers
+            .iter()
+            .map(|browser| (Some(*browser), install::host_directory(*browser)))
+            .collect()
+    };
     let installed = (|| {
         let host = std::env::current_exe().map_err(|_| nddev_browseruse::IoError::Unavailable)?;
         let mut installations = Vec::new();

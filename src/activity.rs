@@ -164,7 +164,13 @@ pub fn read(directory: &Path, query: &Query) -> std::io::Result<Vec<String>> {
     };
     let mut lines = std::collections::VecDeque::with_capacity(query.last);
     for file in chosen {
-        if query.tail && !query.all && query.kind.is_none() && query.grep.is_none() && query.exec.is_none() && !query.errors {
+        if query.tail
+            && !query.all
+            && query.kind.is_none()
+            && query.grep.is_none()
+            && query.exec.is_none()
+            && !query.errors
+        {
             use std::io::{Read, Seek, SeekFrom};
             let mut opened = std::fs::File::open(file)?;
             let length = opened.metadata()?.len();

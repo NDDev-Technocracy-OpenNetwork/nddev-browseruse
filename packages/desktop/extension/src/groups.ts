@@ -161,7 +161,11 @@ export class Groups {
             this.abandoned.add(id);
         }
       }
-      if ("recovery" in registry && typeof registry.recovery === "object" && registry.recovery !== null) {
+      if (
+        "recovery" in registry &&
+        typeof registry.recovery === "object" &&
+        registry.recovery !== null
+      ) {
         for (const [id, digest] of Object.entries(registry.recovery)) {
           if (
             this.identities.has(id) &&
@@ -271,9 +275,7 @@ export class Groups {
   }
 
   owns(id: string | undefined, tab: number): boolean {
-    return (
-      id !== undefined && !this.abandoned.has(id) && this.members.get(id)?.has(tab) === true
-    );
+    return id !== undefined && !this.abandoned.has(id) && this.members.get(id)?.has(tab) === true;
   }
 
   private provesAnchor(id: string, tab: number | undefined): boolean {
@@ -397,13 +399,13 @@ export class Groups {
             : this.abandoned.has(id)
               ? "abandoned"
               : anchors.length > 1 ||
-                this.conflicts.has(id) ||
-                !this.provesAnchor(id, anchor?.id) ||
-                area === undefined
-              ? "quarantined"
-              : binding?.live
-                ? "active"
-                : "orphaned",
+                  this.conflicts.has(id) ||
+                  !this.provesAnchor(id, anchor?.id) ||
+                  area === undefined
+                ? "quarantined"
+                : binding?.live
+                  ? "active"
+                  : "orphaned",
           tabs: siteTabs.length,
           verifiedTabs: siteTabs.filter((tab) => tab.id !== undefined && this.owns(id, tab.id))
             .length,
@@ -499,7 +501,9 @@ export class Groups {
     if (
       [...this.identities.values()].some(
         (identity) =>
-          identity.project === project && !this.kept.has(identity.id) && !this.abandoned.has(identity.id),
+          identity.project === project &&
+          !this.kept.has(identity.id) &&
+          !this.abandoned.has(identity.id),
       )
     )
       throw new Error("group_ownership_conflict");

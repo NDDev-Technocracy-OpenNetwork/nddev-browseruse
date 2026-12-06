@@ -268,10 +268,13 @@ async function command(
     return await Promise.race([
       sent,
       new Promise((_, reject) => {
-        timer = setTimeout(() => {
-          report("browser.cdp.setup_timeout", "timeout");
-          reject(new Error(`${method} got no answer; the tab may be frozen`));
-        }, setup ? config.setupTimeoutMs : config.commandTimeoutMs);
+        timer = setTimeout(
+          () => {
+            report("browser.cdp.setup_timeout", "timeout");
+            reject(new Error(`${method} got no answer; the tab may be frozen`));
+          },
+          setup ? config.setupTimeoutMs : config.commandTimeoutMs,
+        );
       }),
     ]);
   } finally {
@@ -1187,9 +1190,9 @@ async function dispatch(message: Answered): Promise<unknown> {
         const tab = await chrome.tabs.get(id).catch(() => undefined);
         if (!tab || !inLife(id, held.life, tab) || usable(id) !== held) continue;
         // The current main-frame loader identifies the document agents see now.
-        const tree = (await command({ tabId: id }, "Page.getFrameTree").catch(
-          () => undefined,
-        )) as { frameTree?: { frame?: { loaderId?: string } } } | undefined;
+        const tree = (await command({ tabId: id }, "Page.getFrameTree").catch(() => undefined)) as
+          | { frameTree?: { frame?: { loaderId?: string } } }
+          | undefined;
         if (usable(id) !== held) continue;
         const document = tree?.frameTree?.frame?.loaderId;
         result.push({ tab: id, url: tab.url ?? "", title: tab.title ?? "", document });
@@ -1506,11 +1509,12 @@ function point(tab: number, params: object | undefined): void {
   cursorSteps.set(tab, next);
   void next.finally(() => {
     if (cursorSteps.get(tab) === next) cursorSteps.delete(tab);
-    if (cursorPending.has(tab) && !cursorSteps.has(tab)) point(tab, {
-      type: cursorPending.get(tab)?.press ? "mousePressed" : "mouseMoved",
-      x: cursorPending.get(tab)?.x,
-      y: cursorPending.get(tab)?.y,
-    });
+    if (cursorPending.has(tab) && !cursorSteps.has(tab))
+      point(tab, {
+        type: cursorPending.get(tab)?.press ? "mousePressed" : "mouseMoved",
+        x: cursorPending.get(tab)?.x,
+        y: cursorPending.get(tab)?.y,
+      });
   });
 }
 
@@ -1529,11 +1533,10 @@ async function inWorld(
       const { frameTree } = (await command({ tabId: tab }, "Page.getFrameTree")) as {
         frameTree: { frame: { id: string } };
       };
-      const { executionContextId } = (await command(
-        { tabId: tab },
-        "Page.createIsolatedWorld",
-        { frameId: frameTree.frame.id, worldName: WORLD },
-      )) as { executionContextId: number };
+      const { executionContextId } = (await command({ tabId: tab }, "Page.createIsolatedWorld", {
+        frameId: frameTree.frame.id,
+        worldName: WORLD,
+      })) as { executionContextId: number };
       attachment.world = executionContextId;
     }
     try {
@@ -1909,7 +1912,8 @@ function controlBlock():
   | "host_unavailable"
   | undefined {
   if (enabled) return undefined;
-  if (!desiredEnabled) return managedPolicy.enabled === false ? "managed_policy" : "permission_required";
+  if (!desiredEnabled)
+    return managedPolicy.enabled === false ? "managed_policy" : "permission_required";
   if (!consented) return "consent_required";
   if (hostContract !== undefined || (hostBuild !== undefined && !hostReady)) {
     return "extension_unavailable";

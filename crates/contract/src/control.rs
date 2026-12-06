@@ -288,10 +288,12 @@ const EXTENSION_ERRORS: [&str; 6] = [
 /// outcomes and error types and nothing else is attached, so no page data passes through.
 pub fn extension_event(message: &serde_json::Value) -> Option<ExtensionEvent> {
     let fields = message.as_object()?;
-    if fields
-        .keys()
-        .any(|key| !matches!(key.as_str(), "type" | "event" | "outcome" | "error" | "method"))
-    {
+    if fields.keys().any(|key| {
+        !matches!(
+            key.as_str(),
+            "type" | "event" | "outcome" | "error" | "method"
+        )
+    }) {
         return None;
     }
     let pick = |allowed: &[&'static str], value: &serde_json::Value| {

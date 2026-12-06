@@ -243,7 +243,9 @@ export class Restore {
       try {
         const result = await Promise.race([
           send(command.method, command.params),
-          new Promise((_, reject) => setTimeout(() => reject(new Error("replay_timeout")), remaining)),
+          new Promise((_, reject) =>
+            setTimeout(() => reject(new Error("replay_timeout")), remaining),
+          ),
         ]);
         if (command.method === "Page.addScriptToEvaluateOnNewDocument")
           command.scriptIdentifier = (result as { identifier?: string }).identifier;

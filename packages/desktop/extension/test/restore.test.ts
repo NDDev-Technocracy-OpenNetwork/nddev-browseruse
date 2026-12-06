@@ -12,11 +12,15 @@ import {
 function replayed(restore: Restore, tab: number) {
   const sent: string[] = [];
   return restore
-    .replay(tab, async (method) => {
-      sent.push(method);
-      return method === "Page.addScriptToEvaluateOnNewDocument" ? { identifier: "chrome-2" } : {};
-    })
-    .then((failed) => ({ sent, failed }));
+    .replay(
+      tab,
+      async (method) => {
+        sent.push(method);
+        return method === "Page.addScriptToEvaluateOnNewDocument" ? { identifier: "chrome-2" } : {};
+      },
+      1000,
+    )
+    .then((result) => ({ sent, failed: result.failed }));
 }
 
 test("setup replays in the order agents gave it, without what they undid", async () => {
@@ -82,12 +86,16 @@ test("a rejected replay command is reported and the rest still runs", async () =
   restore.record(1, "Page.enable", {}, {});
   restore.record(1, "Network.setCacheDisabled", { cacheDisabled: true }, {});
   const sent: string[] = [];
-  const failed = await restore.replay(1, async (method) => {
-    sent.push(method);
-    if (method === "Page.enable") throw new Error("refused");
-    return {};
-  });
-  expect(failed).toEqual(["Page.enable"]);
+  const result = await restore.replay(
+    1,
+    async (method) => {
+      sent.push(method);
+      if (method === "Network.setCacheDisabled") throw new Error("refused");
+      return {};
+    },
+    1000,
+  );
+  expect(result).toEqual({ failed: ["Network.setCacheDisabled"], essential: false });
   expect(sent).toEqual(["Page.enable", "Network.setCacheDisabled"]);
 });
 
@@ -184,10 +192,14 @@ test("setup commands in flight hold their room, so only one of two fits the last
   restore.record(1, script, { source: "a" }, { identifier: "ca" });
   if (first) first();
   const sent: string[] = [];
-  void restore.replay(1, async (method) => {
-    sent.push(method);
-    return { identifier: "x" };
-  });
+  void restore.replay(
+    1,
+    async (method) => {
+      sent.push(method);
+      return { identifier: "x" };
+    },
+    1000,
+  );
   expect(sent.length).toBeLessThanOrEqual(MAX_SETUP_COMMANDS);
   // A command that failed gives its room back.
   restore.startSession(3);
@@ -209,10 +221,14 @@ test("a replacement that waits while its key is removed never lets the setup out
   };
   const recorded = async () => {
     let count = 0;
-    await restore.replay(1, async () => {
-      count++;
-      return { identifier: "x" };
-    });
+    await restore.replay(
+      1,
+      async () => {
+        count++;
+        return { identifier: "x" };
+      },
+      1000,
+    );
     return count;
   };
   expect(add("Runtime.addBinding", { name: "B" })).toBe(true);
