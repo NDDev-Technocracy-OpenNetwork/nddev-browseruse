@@ -254,6 +254,53 @@ fn browser_install_registers_managed_origin_in_both_admission_files() {
     assert!(wait(&mut host, Duration::from_secs(5)).success());
 }
 
+#[cfg(unix)]
+#[test]
+fn repeated_browser_installs_register_every_named_browser_once() {
+    let fixture = Fixture::new();
+    let executor = fixture.root.path().join("executor.ts");
+    std::fs::write(&executor, b"").unwrap();
+    let output = fixture
+        .command(&[
+            "install",
+            "--browser",
+            "chrome",
+            "--browser",
+            "chromium",
+            "--browser",
+            "chrome",
+            "--runtime-dir",
+            fixture.runtime().to_str().unwrap(),
+            "--bun",
+            HOST,
+            "--executor",
+            executor.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let install: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let installations = install["installations"].as_array().unwrap();
+    assert_eq!(installations.len(), 2);
+    let manifests: Vec<_> = installations
+        .iter()
+        .map(|installation| installation["manifest"].as_str().unwrap().to_owned())
+        .collect();
+    assert_ne!(manifests[0], manifests[1]);
+    for installation in installations {
+        let manifest = Path::new(installation["manifest"].as_str().unwrap());
+        assert!(manifest.starts_with(fixture.root.path()));
+        assert!(manifest.is_file());
+        let parsed: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(manifest).unwrap()).unwrap();
+        assert_eq!(parsed["name"], "ai.nddev.browseruse");
+    }
+}
+
 #[test]
 fn an_additional_catalog_origin_requires_exact_valid_installed_admission() {
     let fixture = Fixture::new();

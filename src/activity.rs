@@ -588,6 +588,31 @@ mod tests {
     }
 
     #[test]
+    fn the_tail_view_reads_the_bounded_end_of_a_large_newest_journal() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("1-new.jsonl");
+        let mut content = String::new();
+        for index in 0..30_000 {
+            content.push_str(&format!(
+                "{{\"type\":\"execution\",\"exec\":{index},\"ok\":true}}\n"
+            ));
+        }
+        std::fs::write(path, &content).unwrap();
+        let lines = read(
+            directory.path(),
+            &Query {
+                tail: true,
+                ..Query::default()
+            },
+        )
+        .unwrap();
+        assert!(!lines.is_empty());
+        assert!(lines.len() < 30_000);
+        assert!(!lines.iter().any(|line| line.contains("\"exec\":0")));
+        assert!(lines.iter().any(|line| line.contains("\"exec\":29999")));
+    }
+
+    #[test]
     fn a_body_is_read_by_hash_and_never_through_a_link() {
         let directory = tempfile::tempdir().unwrap();
         let bodies = directory.path().join("bodies");

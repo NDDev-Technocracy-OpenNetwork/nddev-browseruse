@@ -1,11 +1,17 @@
 // The worker's own-life rules against a scripted chrome API. Each test loads a fresh worker, holds
 // Chrome's answers where a race lies, and checks what the host and Chrome see.
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { Groups } from "../src/groups.js";
 
 type Message = Record<string, unknown>;
 type Listener = (...args: unknown[]) => unknown;
-type Tab = { id: number; groupId: number; windowId: number; url: string };
+type Tab = {
+  id: number;
+  groupId: number;
+  windowId: number;
+  url: string;
+  autoDiscardable?: boolean;
+};
 type Session = { tabId: number; sessionId?: string };
 type Download = {
   id: number;
@@ -93,6 +99,7 @@ class Browser {
   installType: "admin" | "development" | "normal" = "normal";
   readonly updateAvailable = new Event();
   controlStartsBlank = false;
+  failNextGroup = false;
   storageHeld: ReturnType<typeof deferred> | undefined;
   reloadStorageHeld: ReturnType<typeof deferred> | undefined;
   reloadStorageOperations = 0;
@@ -264,6 +271,9 @@ class Browser {
               windowId ?? (planned === undefined ? 1 : (this.groupWindows.get(planned) ?? 1)),
             url: this.controlStartsBlank && control ? "about:blank" : url,
             ...(this.controlStartsBlank && control ? { pendingUrl: url } : {}),
+            ...(fixture?.autoDiscardable === undefined
+              ? {}
+              : { autoDiscardable: fixture.autoDiscardable }),
           };
           if (planned !== undefined) this.plannedGroups.set(tab.id, planned);
           this.created.push({ url, windowId });
@@ -271,6 +281,10 @@ class Browser {
           return tab;
         },
         group: async ({ tabIds, groupId }: { tabIds: number[]; groupId?: number }) => {
+          if (this.failNextGroup) {
+            this.failNextGroup = false;
+            throw new Error("group failed");
+          }
           // Each new group gets its own id, as in Chrome; the first one is 99.
           const target = groupId ?? this.plannedGroups.get(tabIds[0] ?? -1) ?? this.nextGroup++;
           await Bun.sleep(1);
@@ -283,8 +297,10 @@ class Browser {
         },
         update: async (id: number, change?: { active?: boolean; autoDiscardable?: boolean }) => {
           if (change?.active) this.focus.push(`tab ${id}`);
-          if (change?.autoDiscardable !== undefined)
+          if (change?.autoDiscardable !== undefined) {
+            this.tab(id).autoDiscardable = change.autoDiscardable;
             this.actions.push(`discardable ${id} ${change.autoDiscardable}`);
+          }
           return this.tab(id);
         },
         remove: async (id: number) => {
@@ -2255,4 +2271,79 @@ test("owned tabs disable discarding on attach and restore it on release", async 
   expect(browser.actions).toContain("discardable 1 false");
   await send({ type: "release", group: "p", close: false })();
   expect(browser.actions).toContain("discardable 1 true");
+});
+
+test("release restores a tab's original discarding preference", async () => {
+  const { browser, send } = await worker({ p: P }, [[1, P]]);
+  browser.tab(1).autoDiscardable = false;
+  await send({ type: "claim", group: "p" })();
+  expect(browser.actions).toContain("discardable 1 false");
+  await send({ type: "release", group: "p", close: false })();
+  expect(browser.actions.filter((action) => action === "discardable 1 false")).toHaveLength(2);
+  expect(browser.actions).not.toContain("discardable 1 true");
+});
+
+test("long reconnects use a durable MV3 alarm after exponential backoff", async () => {
+  const browser = new Browser({}, []);
+  await boot(browser);
+  // Healthy about answers would reset the backoff; hold later ones so the backoff itself is visible.
+  browser.aboutHeld = deferred();
+  vi.useFakeTimers();
+  try {
+    const hellos = () => browser.posted.filter((message) => message.type === "hello").length;
+    const initial = hellos();
+    for (const wait of [1000, 2000, 4000, 8000, 16000]) {
+      const before = hellos();
+      browser.port.onDisconnect.fire();
+      await vi.advanceTimersByTimeAsync(wait);
+      expect(hellos()).toBe(before + 1);
+    }
+    browser.port.onDisconnect.fire();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(browser.alarmCreated.at(-1)).toBeCloseTo(32_000 / 60_000, 5);
+    const before = hellos();
+    browser.alarms.fire({ name: "nddev-reconnect" });
+    expect(hellos()).toBe(before + 1);
+    expect(hellos()).toBeGreaterThan(initial);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a failed control-tab group creation abandons only that identity and replacement succeeds", async () => {
+  const browser = new Browser({}, []);
+  const owner = managed(browser);
+  await owner.groups.load();
+  browser.failNextGroup = true;
+  await expect(owner.groups.ensure("p")).rejects.toThrow();
+  expect(await owner.groups.inventory()).toMatchObject({ groups: [{ state: "abandoned" }] });
+  const controls = () =>
+    [...browser.tabs.values()].filter((tab) => tab.url.includes("group.html#"));
+  expect(controls()).toHaveLength(1);
+  await owner.groups.ensure("p");
+  expect(controls().length).toBeGreaterThanOrEqual(2);
+  expect(owner.groups.live("p")).toBeDefined();
+});
+
+test("a held detach makes release fail closed in finite time without ending the session", async () => {
+  const { browser, send } = await worker({ p: P }, [[1, P]]);
+  await send({ type: "claim", group: "p" })();
+  const held = deferred();
+  browser.heldDetach.set(1, held);
+  vi.useFakeTimers();
+  let answer: () => Promise<Message>;
+  try {
+    answer = send({ type: "release", group: "p", close: false });
+    for (let attempt = 0; attempt < 100 && !browser.detachAttempts.includes(1); attempt++)
+      await vi.advanceTimersByTimeAsync(10);
+    expect(browser.detachAttempts).toContain(1);
+    await vi.advanceTimersByTimeAsync(10_000);
+  } finally {
+    vi.useRealTimers();
+  }
+  const release = await answer();
+  expect(release.error).toMatchObject({ code: "timeout" });
+  expect(browser.sessions.has(1)).toBe(true);
+  expect(browser.detachAttempts.filter((tab) => tab === 1)).toHaveLength(1);
+  held.resolve();
 });

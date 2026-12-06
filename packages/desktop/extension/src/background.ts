@@ -243,6 +243,8 @@ type Attachment = {
   target?: string | undefined;
   // The execution context of this worker's isolated world in the tab's current document.
   world?: number | undefined;
+  // Chrome's discarding preference before agent control; release restores it.
+  discardable?: boolean | undefined;
 };
 
 // Group key -> its current life.
@@ -289,16 +291,16 @@ async function command(
 
 // A detach can outlive the renderer it waits on. A timeout means the session may still exist,
 // so the attachment stays held instead of being reported ended.
-async function detachTab(tab: number): Promise<boolean> {
+async function detachTab(tab: number): Promise<"detached" | "failed" | "timeout"> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
       chrome.debugger.detach({ tabId: tab }).then(
-        () => true,
-        () => false,
+        () => "detached" as const,
+        () => "failed" as const,
       ),
-      new Promise<boolean>((resolve) => {
-        timer = setTimeout(() => resolve(false), config.setupTimeoutMs);
+      new Promise<"timeout">((resolve) => {
+        timer = setTimeout(() => resolve("timeout"), config.setupTimeoutMs);
       }),
     ]);
   } finally {
@@ -1321,6 +1323,7 @@ function attach(tab: number, life: Life): Promise<unknown> {
           throw new Refusal("target_closed");
         }
         attachment.pending = false;
+        attachment.discardable = now.autoDiscardable;
         void badge();
         restore.startSession(tab);
         await chrome.tabs.update(tab, { autoDiscardable: false }).catch(() => undefined);
@@ -1360,7 +1363,10 @@ function relinquish(tab: number, attachment: Attachment, close: boolean): Promis
       // its tab never acts, and a tab the owner took back meanwhile is detached, never closed.
       if (attachment.ended) return;
       if (attached.get(tab) !== attachment) throw new Refusal("target_closed");
-      if (!close) await chrome.tabs.update(tab, { autoDiscardable: true }).catch(() => undefined);
+      if (!close)
+        await chrome.tabs
+          .update(tab, { autoDiscardable: attachment.discardable ?? true })
+          .catch(() => undefined);
       if (close && !attachment.revoked && managedGroups.owns(attachment.life.owner, tab)) {
         const current = await chrome.tabs.get(tab).catch(() => undefined);
         if (
@@ -1371,8 +1377,16 @@ function relinquish(tab: number, attachment: Attachment, close: boolean): Promis
           !managedGroups.isOwnerPage(current.pendingUrl ?? current.url)
         )
           await chrome.tabs.remove(tab);
-        else if (!(await detachTab(tab))) throw new Error("detach_timeout");
-      } else if (!(await detachTab(tab))) throw new Error("detach_timeout");
+        else {
+          const detached = await detachTab(tab);
+          if (detached === "timeout") throw new Refusal("timeout");
+          if (detached === "failed") throw new Error("detach_failed");
+        }
+      } else {
+        const detached = await detachTab(tab);
+        if (detached === "timeout") throw new Refusal("timeout");
+        if (detached === "failed") throw new Error("detach_failed");
+      }
     } catch (error) {
       if (!attachment.ended) throw error;
     }
@@ -1842,7 +1856,7 @@ async function reattach(tab: number, attachment: Attachment): Promise<Reattached
     // The cleanup acts only for this attachment: once Chrome reported its session ended, or the
     // tab belongs to another attachment, the session is not this worker's to detach.
     if (attachment.ended || attached.get(tab) !== attachment) return { outcome: "gone", error };
-    const outcome = (await detachTab(tab)) ? ("gone" as const) : ("held" as const);
+    const outcome = (await detachTab(tab)) === "detached" ? ("gone" as const) : ("held" as const);
     return { outcome, error, ...(failedMethod === undefined ? {} : { method: failedMethod }) };
   }
 }
