@@ -310,7 +310,9 @@ fn package_with_identity(
     let default_feed = format!("{RELEASES}/latest/download/update.xml");
     let default_codebase = format!("{RELEASES}/download/v{version}/{filename}");
     let feed = https(feed_override.unwrap_or(&default_feed))?;
-    let codebase = https(&default_codebase)?;
+    // Operators mirroring an immutable release may publish it under their own generic HTTPS URL.
+    let codebase_override = std::env::var("NDDEV_BROWSERUSE_CRX_CODEBASE").unwrap_or_default();
+    let codebase = crx_codebase(&default_codebase, &codebase_override)?;
 
     let staging = tempfile::tempdir()?;
     let tree = staging.path().join("extension");
@@ -339,6 +341,14 @@ fn package_with_identity(
         "crx": filename,
         "updateManifest": "update.xml",
     }))
+}
+
+fn crx_codebase(default: &str, override_value: &str) -> Result<Url> {
+    https(if override_value.is_empty() {
+        default
+    } else {
+        override_value
+    })
 }
 
 fn stage_manifest(manifest: &mut Value, version: &str, feed: &Url) -> Result<String> {
@@ -513,6 +523,16 @@ mod tests {
         changed.extend(header_bytes);
         changed.extend(archive);
         assert!(verified_archive(&changed, &identity).is_err());
+    }
+
+    #[test]
+    fn the_crx_codebase_defaults_to_releases_and_accepts_only_an_https_mirror() {
+        let default = "https://github.com/example/releases/download/v1.2.3/ext.crx";
+        assert_eq!(crx_codebase(default, "").unwrap().as_str(), default);
+        let mirror = "https://downloads.example.test/v1.2.3/ext.crx?a=1&b=2";
+        assert_eq!(crx_codebase(default, mirror).unwrap().as_str(), mirror);
+        assert!(crx_codebase(default, "http://downloads.example.test/ext.crx").is_err());
+        assert!(crx_codebase(default, "not a url").is_err());
     }
 
     #[test]

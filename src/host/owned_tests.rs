@@ -624,7 +624,7 @@ async fn cdp_enqueue_refuses_full_queue_without_pending_or_uncertain_work() {
     assert_eq!(life.cdp_state.load(Ordering::Acquire), 0);
     while queue.try_recv().is_ok() {}
     let delayed = forwarded(&host, "project", 1, false);
-    host.on_control(Some(Refusal::PermissionRequired));
+    host.on_control(Some(Refusal::PermissionRequired), None, None);
     assert!(matches!(
         host.submit_cdp(command(), delayed),
         Err(Failure::Refused(Refusal::SessionNotFound))
@@ -676,8 +676,8 @@ async fn reenabled_opened_generation_still_waits_for_its_strict_release_ack() {
     let handle = host.create_owned("project").unwrap();
     let life = host.session_life("project", None).unwrap();
     let _client = opened_client(&host, &handle, 1);
-    host.on_control(Some(Refusal::PermissionRequired));
-    host.on_control(None);
+    host.on_control(Some(Refusal::PermissionRequired), None, None);
+    host.on_control(None, None, None);
     let drained = {
         let host = host.clone();
         tokio::spawn(async move { host.drain_closing().await })
@@ -697,8 +697,8 @@ async fn reenabled_opened_generation_still_waits_for_its_strict_release_ack() {
 async fn disabled_then_enabled_before_sweep_still_finishes_the_canceled_generation() {
     let (host, mut queue, _root) = fixture();
     let old = host.reserve("legacy", false).unwrap();
-    host.on_control(Some(Refusal::PermissionRequired));
-    host.on_control(None);
+    host.on_control(Some(Refusal::PermissionRequired), None, None);
+    host.on_control(None, None, None);
     assert!(old.stop.is_cancelled());
     host.drain_closing().await;
     assert!(!host.state().sessions.contains_key("legacy"));
@@ -714,8 +714,8 @@ async fn legacy_reopen_after_captured_drain_finishes_does_not_report_a_missing_s
     let old = host.reserve("legacy", false).unwrap();
     let handle = OwnedSession::new("legacy", old.generation.clone());
     let _client = opened_client(&host, &handle, 1);
-    host.on_control(Some(Refusal::PermissionRequired));
-    host.on_control(None);
+    host.on_control(Some(Refusal::PermissionRequired), None, None);
+    host.on_control(None, None, None);
     let drained = {
         let host = host.clone();
         tokio::spawn(async move { host.drain_closing().await })
@@ -751,8 +751,8 @@ async fn legacy_reopen_after_captured_drain_never_adopts_another_replacement() {
     let old = host.reserve("legacy", false).unwrap();
     let handle = OwnedSession::new("legacy", old.generation.clone());
     let _client = opened_client(&host, &handle, 1);
-    host.on_control(Some(Refusal::PermissionRequired));
-    host.on_control(None);
+    host.on_control(Some(Refusal::PermissionRequired), None, None);
+    host.on_control(None, None, None);
     let drained = {
         let host = host.clone();
         tokio::spawn(async move { host.drain_closing().await })
@@ -781,8 +781,8 @@ async fn legacy_reopen_after_captured_drain_never_adopts_another_replacement() {
 async fn legacy_open_drains_only_the_captured_closing_generation() {
     let (host, mut queue, _root) = fixture();
     let old = host.reserve("legacy", false).unwrap();
-    host.on_control(Some(Refusal::PermissionRequired));
-    host.on_control(None);
+    host.on_control(Some(Refusal::PermissionRequired), None, None);
+    host.on_control(None, None, None);
     let opened = {
         let host = host.clone();
         tokio::spawn(async move { host.open("legacy").await })
@@ -1412,6 +1412,62 @@ async fn recording_reservations_are_bounded_and_expired_ids_are_never_recreated(
     );
 }
 
+#[test]
+fn an_abandoned_control_tab_is_journaled_in_full() {
+    let (host, _queue, _root) = fixture();
+    host.create_owned("project").unwrap();
+    let group = "0123456789abcdef0123456789abcdef";
+    host.state()
+        .sessions
+        .get_mut("project")
+        .unwrap()
+        .owner_group = Some(group.into());
+    host.observe(observation::Observation::Full);
+    host.on_extension(json!({
+        "type": "ownership_event", "project": "project", "group": group, "event": "abandoned"
+    }));
+    let rows = crate::activity::read(
+        &host.config.activity.join("project"),
+        &crate::activity::Query::default(),
+    )
+    .unwrap();
+    assert_eq!(rows.len(), 1);
+    let row = serde_json::from_str::<Value>(&rows[0]).unwrap();
+    assert_eq!(row["type"], "lifecycle");
+    assert_eq!(row["event"], "abandoned");
+    assert_eq!(row["group"], group);
+    assert!(row["atMs"].as_u64().is_some());
+}
+
+#[tokio::test]
+async fn extension_errors_keep_managed_policy_and_timeout_types() {
+    let (host, mut queue, _root) = fixture();
+    host.on_control(None, None, None);
+    let opened = {
+        let host = host.clone();
+        tokio::spawn(async move { host.open("legacy").await })
+    };
+    let claim = message(&mut queue).await;
+    host.on_extension(json!({ "type": "result", "id": claim["id"],
+        "error": { "code": "managed_policy", "message": "managed_policy" } }));
+    assert_eq!(opened.await.unwrap().err(), Some(Refusal::ManagedPolicy));
+
+    let (host, mut queue, _root) = fixture();
+    host.on_control(None, None, None);
+    host.state().terminal_groups = true;
+    let session = host.create_owned("project").unwrap();
+    let _client = opened_client(&host, &session, 1);
+    let closing = {
+        let host = host.clone();
+        tokio::spawn(async move { host.close("project", true).await })
+    };
+    let release = message(&mut queue).await;
+    assert_eq!(release["type"], "release");
+    host.on_extension(json!({ "type": "result", "id": release["id"],
+        "error": { "code": "timeout", "message": "timeout" } }));
+    assert_eq!(closing.await.unwrap(), Err(Refusal::Timeout));
+}
+
 #[tokio::test]
 async fn terminal_proof_ends_only_its_generation_and_preserves_unknown_action_outcomes() {
     let (host, mut queue, _root) = fixture();
@@ -1581,7 +1637,7 @@ async fn a_host_refusal_after_the_open_claim_is_not_retryable() {
 async fn an_execution_after_the_switch_is_refused_for_the_switch_even_once_drained() {
     let (host, _queue, _root) = fixture();
     host.reserve("drained", false).unwrap();
-    host.on_control(Some(Refusal::PermissionRequired));
+    host.on_control(Some(Refusal::PermissionRequired), None, None);
     assert_eq!(
         host.execution_life("drained", None).err(),
         Some(Refusal::PermissionRequired)
@@ -1591,7 +1647,7 @@ async fn an_execution_after_the_switch_is_refused_for_the_switch_even_once_drain
         host.execution_life("drained", None).err(),
         Some(Refusal::PermissionRequired)
     );
-    host.on_control(None);
+    host.on_control(None, None, None);
     assert_eq!(
         host.execution_life("drained", None).err(),
         Some(Refusal::SessionNotFound)
@@ -1622,8 +1678,8 @@ async fn a_replacement_whose_life_closes_during_its_release_claims_and_starts_no
     assert_eq!(release["type"], "release");
     assert_eq!(release["close"], false);
     // The owner turns control off and on while that release is answered.
-    host.on_control(Some(Refusal::PermissionRequired));
-    host.on_control(None);
+    host.on_control(Some(Refusal::PermissionRequired), None, None);
+    host.on_control(None, None, None);
     answer(&host, &release);
     assert_eq!(run.await.unwrap().err(), Some(Refusal::PermissionRequired));
     // No claim reached the extension and no executor started.

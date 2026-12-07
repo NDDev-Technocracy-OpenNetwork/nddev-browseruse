@@ -70,6 +70,8 @@ pub struct FrontendConfig {
     pub awake_idle_ms: u32,
     /// Milliseconds for one browser setup command, per command.
     pub setup_timeout_ms: u32,
+    /// Milliseconds for one ordinary browser command or a whole reattach replay.
+    pub command_timeout_ms: u32,
     /// Milliseconds for a popup recorder or journal response, per request.
     pub owner_reply_ms: u32,
     /// Shared maximum in-flight recorder and journal requests, per browser connection.
@@ -140,6 +142,7 @@ impl Settings {
             || !(1..=256).contains(&public.private_sites_limit)
             || !(1000..=60_000).contains(&public.awake_idle_ms)
             || !(100..=30_000).contains(&public.setup_timeout_ms)
+            || !(1000..=60_000).contains(&public.command_timeout_ms)
             || !(100..=30_000).contains(&public.owner_reply_ms)
             || !(1..=64).contains(&public.owner_requests_limit)
             || !(500..=60_000).contains(&public.refresh_ms)
@@ -169,6 +172,12 @@ pub struct BrowserStatus {
     pub observation: Observation,
     pub connected: bool,
     pub consent_required: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub managed_policy: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub managed_control: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub managed_observation: Option<bool>,
     pub host_update_required: bool,
     pub tabs: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -249,6 +258,7 @@ initialObservation = "off"
 privateSitesLimit = 32
 awakeIdleMs = 2000
 setupTimeoutMs = 1000
+commandTimeoutMs = 30000
 ownerReplyMs = 1000
 ownerRequestsLimit = 32
 refreshMs = 500

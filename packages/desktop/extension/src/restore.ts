@@ -64,6 +64,12 @@ function effect(method: string, params: object | undefined): Effect {
 export const MAX_REATTACHES = 5;
 export const REATTACH_WINDOW_MS = 5_000;
 
+const ESSENTIAL_SETUP = new Set([
+  "Page.enable",
+  "Runtime.enable",
+  "Page.addScriptToEvaluateOnNewDocument",
+]);
+
 const REPLAYED_SETTERS = new Set([
   "Page.setLifecycleEventsEnabled",
   "Page.setInterceptFileChooserDialog",
@@ -217,23 +223,49 @@ export class Restore {
     return result;
   }
 
-  // Replays the recorded setup in order. One rejected command must not drop the tab; the failed
-  // methods are returned.
+  // Replays the recorded setup in order within one total budget. Essential setup fails closed:
+  // the first failure ends the replay and the caller detaches instead of reporting a usable tab.
   async replay(
     tab: number,
     send: (method: string, params?: object) => Promise<unknown>,
-  ): Promise<string[]> {
+    budgetMs: number,
+  ): Promise<{ failed: string[]; essential: boolean; essentialMethod?: string }> {
     const failed: string[] = [];
-    for (const command of this.sessions.get(tab)?.setup.values() ?? []) {
+    let essential = false;
+    let essentialMethod: string | undefined;
+    const mark = (method: string): void => {
+      failed.push(method);
+      if (ESSENTIAL_SETUP.has(method)) {
+        essential = true;
+        essentialMethod ??= method;
+      }
+    };
+    const deadline = Date.now() + budgetMs;
+    const commands = [...(this.sessions.get(tab)?.setup.values() ?? [])];
+    for (const [index, command] of commands.entries()) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        for (const skipped of commands.slice(index)) mark(skipped.method);
+        break;
+      }
+      let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        const result = await send(command.method, command.params);
+        const result = await Promise.race([
+          send(command.method, command.params),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error("replay_timeout")), remaining);
+          }),
+        ]);
         if (command.method === "Page.addScriptToEvaluateOnNewDocument")
           command.scriptIdentifier = (result as { identifier?: string }).identifier;
       } catch {
-        failed.push(command.method);
+        mark(command.method);
+        if (ESSENTIAL_SETUP.has(command.method)) break;
+      } finally {
+        clearTimeout(timer);
       }
     }
-    return failed;
+    return { failed, essential, ...(essentialMethod === undefined ? {} : { essentialMethod }) };
   }
 }
 

@@ -1,11 +1,17 @@
 // The worker's own-life rules against a scripted chrome API. Each test loads a fresh worker, holds
 // Chrome's answers where a race lies, and checks what the host and Chrome see.
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { Groups } from "../src/groups.js";
 
 type Message = Record<string, unknown>;
 type Listener = (...args: unknown[]) => unknown;
-type Tab = { id: number; groupId: number; windowId: number; url: string };
+type Tab = {
+  id: number;
+  groupId: number;
+  windowId: number;
+  url: string;
+  autoDiscardable?: boolean;
+};
 type Session = { tabId: number; sessionId?: string };
 type Download = {
   id: number;
@@ -42,6 +48,7 @@ class Browser {
   readonly sessions = new Set<number>();
   readonly held = new Map<number, ReturnType<typeof deferred>>();
   readonly failingDetach = new Set<number>();
+  readonly heldDetach = new Map<number, ReturnType<typeof deferred>>();
   // Every detach the worker attempted, whether Chrome accepted it or not.
   readonly detachAttempts: number[] = [];
   // Commands that fail, and commands whose answer waits, by method.
@@ -79,15 +86,20 @@ class Browser {
   // The action badge as the worker last set it, and messages from the extension's own pages.
   badge = "";
   readonly popup = new Event();
+  readonly storageChanged = new Event();
+  readonly alarms = new Event();
+  readonly alarmCreated: (number | undefined)[] = [];
   // The owner's stored settings, an answer of local storage that waits, and the browser start
   // and install events the worker listens to.
   stored: Record<string, unknown> = { consentRevision: 1 };
+  managedStored: Record<string, unknown> = {};
   hostVersion = "0.2.7";
   aboutHeld: ReturnType<typeof deferred> | undefined;
   manifest: { version: string; key?: string } = { version: "0.0.4" };
   installType: "admin" | "development" | "normal" = "normal";
   readonly updateAvailable = new Event();
   controlStartsBlank = false;
+  failNextGroup = false;
   storageHeld: ReturnType<typeof deferred> | undefined;
   reloadStorageHeld: ReturnType<typeof deferred> | undefined;
   reloadStorageOperations = 0;
@@ -189,11 +201,22 @@ class Browser {
             }
           },
         },
+        managed: {
+          get: async () => ({ ...this.managedStored }),
+        },
+        onChanged: this.storageChanged,
         session: {
           get: async () => ({ groups: this.groups, ...this.sessionStorage }),
           set: async (values: Record<string, unknown>) =>
             Object.assign(this.sessionStorage, values),
         },
+      },
+      alarms: {
+        create: async (_name: string, options?: { delayInMinutes?: number }) => {
+          this.alarmCreated.push(options?.delayInMinutes);
+        },
+        clear: async () => true,
+        onAlarm: this.alarms,
       },
       action: {
         setBadgeText: async ({ text }: { text: string }) => {
@@ -248,6 +271,9 @@ class Browser {
               windowId ?? (planned === undefined ? 1 : (this.groupWindows.get(planned) ?? 1)),
             url: this.controlStartsBlank && control ? "about:blank" : url,
             ...(this.controlStartsBlank && control ? { pendingUrl: url } : {}),
+            ...(fixture?.autoDiscardable === undefined
+              ? {}
+              : { autoDiscardable: fixture.autoDiscardable }),
           };
           if (planned !== undefined) this.plannedGroups.set(tab.id, planned);
           this.created.push({ url, windowId });
@@ -255,6 +281,10 @@ class Browser {
           return tab;
         },
         group: async ({ tabIds, groupId }: { tabIds: number[]; groupId?: number }) => {
+          if (this.failNextGroup) {
+            this.failNextGroup = false;
+            throw new Error("group failed");
+          }
           // Each new group gets its own id, as in Chrome; the first one is 99.
           const target = groupId ?? this.plannedGroups.get(tabIds[0] ?? -1) ?? this.nextGroup++;
           await Bun.sleep(1);
@@ -265,8 +295,12 @@ class Browser {
           this.move(id, -1);
           this.afterUngroup?.(id);
         },
-        update: async (id: number, change?: { active?: boolean }) => {
+        update: async (id: number, change?: { active?: boolean; autoDiscardable?: boolean }) => {
           if (change?.active) this.focus.push(`tab ${id}`);
+          if (change?.autoDiscardable !== undefined) {
+            this.tab(id).autoDiscardable = change.autoDiscardable;
+            this.actions.push(`discardable ${id} ${change.autoDiscardable}`);
+          }
           return this.tab(id);
         },
         remove: async (id: number) => {
@@ -316,6 +350,7 @@ class Browser {
         },
         detach: async ({ tabId }: Session) => {
           this.detachAttempts.push(tabId);
+          await this.heldDetach.get(tabId)?.promise;
           if (this.failingDetach.has(tabId)) throw new Error("Detach failed.");
           if (!this.sessions.delete(tabId)) throw new Error("Debugger is not attached.");
           this.actions.push(`detach ${tabId}`);
@@ -421,6 +456,7 @@ const fixtureConfig = {
   privateSitesLimit: 256,
   awakeIdleMs: 20000,
   setupTimeoutMs: 10000,
+  commandTimeoutMs: 100,
   ownerReplyMs: 15000,
   ownerRequestsLimit: 32,
   refreshMs: 2000,
@@ -817,6 +853,49 @@ test("duplicated markers make recovery non-destructive and refuse a replacement 
   expect(String(refusal)).toContain("group_ownership_conflict");
   expect(browser.tabs.size).toBe(4);
   expect(browser.actions).toEqual([]);
+});
+
+test("a conflict left by a failed release clears when its control tab is abandoned", async () => {
+  const browser = new Browser({}, [
+    [1, P],
+    [2, Q],
+  ]);
+  const owner = managed(browser, new Map([["p", P]]));
+  await owner.groups.load();
+  await owner.groups.ensure("p");
+  const identity = owner.groups.live("p");
+  if (!identity) throw new Error("group missing");
+  const anchor = [...browser.tabs.values()].find((tab) => tab.url.includes("group.html#"));
+  if (!anchor) throw new Error("control tab missing");
+  browser.tabs.set(999, { ...anchor, id: 999, groupId: Q });
+  await expect(owner.groups.closeId(identity.id, true)).rejects.toThrow("group_ownership_conflict");
+  expect(owner.groups.conflicted(identity.id)).toBe(true);
+  browser.tabs.delete(anchor.id);
+  owner.groups.removed(anchor.id);
+  await Bun.sleep(30);
+  expect(await owner.groups.inventory()).toMatchObject({ groups: [{ state: "abandoned" }] });
+  await owner.groups.ensure("p");
+  const replacement = owner.groups.live("p");
+  expect(replacement).toBeDefined();
+  expect(replacement?.id).not.toBe(identity.id);
+});
+
+test("abandoned generations do not exhaust bounded group storage", async () => {
+  const browser = new Browser({}, []);
+  const owner = managed(browser);
+  await owner.groups.load();
+  for (let index = 0; index < fixtureConfig.lifecycle.groupsLimit; index++) {
+    browser.failNextGroup = true;
+    await expect(owner.groups.ensure(`old-${index}`)).rejects.toThrow();
+  }
+  expect((browser.stored.ownedGroups as { groups: unknown[] }).groups).toHaveLength(
+    fixtureConfig.lifecycle.groupsLimit,
+  );
+  await owner.groups.ensure("fresh");
+  expect(owner.groups.live("fresh")).toBeDefined();
+  expect((browser.stored.ownedGroups as { groups: unknown[] }).groups.length).toBeLessThanOrEqual(
+    fixtureConfig.lifecycle.groupsLimit,
+  );
 });
 
 test("a lost host leaves verified membership for reclaim and does not touch owner tabs", async () => {
@@ -1366,6 +1445,85 @@ test("a tab Chrome detaches on its own is attached again with its setup", async 
   ).toMatchObject({
     result: {},
   });
+});
+
+test("a nonessential replay failure is reported while the tab stays usable", async () => {
+  const { browser, send } = await worker({ p: P }, [[1, P]]);
+  await send({ type: "claim", group: "p" })();
+  await send({ type: "cdp", group: "p", tab: 1, method: "Page.enable" })();
+  await send({
+    type: "cdp",
+    group: "p",
+    tab: 1,
+    method: "Network.setCacheDisabled",
+    params: { cacheDisabled: true },
+  })();
+  browser.failing.add("Network.setCacheDisabled");
+  const before = browser.posted.length;
+  browser.end(1);
+  await until(() =>
+    browser.posted
+      .slice(before)
+      .find(
+        (message) => message.type === "telemetry" && message.event === "browser.target.reattached",
+      ),
+  );
+  expect(browser.posted.slice(before).find((message) => message.type === "telemetry")).toEqual({
+    type: "telemetry",
+    event: "browser.target.reattached",
+    outcome: "rejected",
+    error: "setup_failed",
+    method: "Network.setCacheDisabled",
+  });
+  expect(browser.sessions.has(1)).toBe(true);
+  expect(
+    await send({ type: "cdp", group: "p", tab: 1, method: "Runtime.evaluate" })(),
+  ).toMatchObject({
+    result: {},
+  });
+});
+
+test("an exhausted replay budget fails closed when later essential setup is skipped", async () => {
+  const { browser, send } = await worker({ p: P }, [[1, P]]);
+  await send({ type: "claim", group: "p" })();
+  await send({ type: "cdp", group: "p", tab: 1, method: "Network.enable" })();
+  await send({
+    type: "cdp",
+    group: "p",
+    tab: 1,
+    method: "Network.setCacheDisabled",
+    params: { cacheDisabled: true },
+  })();
+  await send({ type: "cdp", group: "p", tab: 1, method: "Page.enable" })();
+  const held = deferred();
+  browser.heldCommands.set("Network.enable", held);
+  browser.commands.length = 0;
+  const before = browser.posted.length;
+  vi.useFakeTimers();
+  try {
+    browser.end(1);
+    for (let step = 0; step < 20 && !browser.commands.includes("Network.enable 1"); step++)
+      await vi.advanceTimersByTimeAsync(1);
+    expect(browser.commands).toContain("Network.enable 1");
+    await vi.advanceTimersByTimeAsync(100);
+    for (let step = 0; step < 5; step++) await vi.advanceTimersByTimeAsync(0);
+  } finally {
+    vi.useRealTimers();
+  }
+  await until(() =>
+    browser.posted
+      .slice(before)
+      .find((message) => message.type === "telemetry" && message.error === "setup_failed"),
+  );
+  expect(
+    browser.posted.slice(before).find((message) => message.type === "telemetry"),
+  ).toMatchObject({
+    event: "browser.target.reattached",
+    error: "setup_failed",
+    method: "Page.enable",
+  });
+  expect(browser.sessions.has(1)).toBe(false);
+  expect(browser.detachAttempts).toContain(1);
 });
 
 test("a tab Chrome keeps detaching is given up after a few reattaches", async () => {
@@ -2133,4 +2291,229 @@ test("popup requests share a bounded budget and replies release it", async () =>
     lines: [],
   });
   expect(await next).toMatchObject({ lines: [] });
+});
+
+test("ordinary command, release and detach failures are bounded and reconnect still answers", async () => {
+  const { browser, send } = await worker({ p: P }, [[1, P]]);
+  await send({ type: "claim", group: "p" })();
+  const heldCommand = deferred();
+  browser.heldCommands.set("Runtime.evaluate", heldCommand);
+  const command = send({
+    type: "cdp",
+    group: "p",
+    tab: 1,
+    method: "Runtime.evaluate",
+    params: { expression: "1" },
+  });
+  await until(() => browser.commands.some((entry) => entry.startsWith("Runtime.evaluate 1")));
+  const release = send({ type: "release", group: "p", close: false });
+  const [commandAnswer, releaseAnswer] = await Promise.all([command(), release()]);
+  expect(["timeout", "target_closed"]).toContain(
+    (commandAnswer.error as { code?: string } | undefined)?.code,
+  );
+  expect(releaseAnswer.result).toEqual({ released: true });
+  expect(browser.sessions.size).toBe(0);
+});
+
+test("a removed control tab abandons only its generation, preserves sites and permits replacement", async () => {
+  const { browser, send } = await worker({ p: P }, [[1, P]]);
+  await send({ type: "claim", group: "p" })();
+  const anchor = [...browser.tabs.values()].find((tab) => tab.url.includes("group.html#"));
+  if (!anchor) throw new Error("control tab missing");
+  browser.tabs.delete(anchor.id);
+  browser.events.tabsRemoved.fire(anchor.id);
+  await Bun.sleep(30);
+  expect(browser.tabs.has(1)).toBe(true);
+  expect(browser.actions).not.toContain("remove 1");
+  const closed = await send({ type: "release", group: "p", close: true })();
+  expect(closed.result ?? closed.error).toBeDefined();
+  expect(browser.tabs.has(1)).toBe(true);
+  browser.claimGroups.push(P);
+  expect((await send({ type: "claim", group: "p" })()).result).toBeDefined();
+});
+
+test("managed policy gates control, overrides local choices and reverts when removed", async () => {
+  const browser = new Browser({}, []);
+  browser.stored = { consentRevision: 0, enabled: true, observation: "full" };
+  browser.managedStored = {
+    enabled: false,
+    observation: "standard",
+    enterpriseConsent: true,
+    consentRevision: 1,
+  };
+  await boot(browser);
+  expect(await popup(browser, { type: "get" })).toMatchObject({
+    enabled: false,
+    consentRequired: false,
+    managedControl: true,
+    managedObservation: true,
+    managedPolicy: true,
+  });
+  browser.managedStored = {};
+  browser.storageChanged.fire({}, "managed");
+  await Bun.sleep(30);
+  const reverted = await popup(browser, { type: "get" });
+  expect(reverted.managedControl).not.toBe(true);
+  expect(reverted.managedObservation).not.toBe(true);
+  expect(browser.posted.filter((message) => message.type === "control")).not.toHaveLength(0);
+});
+
+test("live managed policy changes reach the host while control stays enabled", async () => {
+  const browser = new Browser({}, []);
+  browser.stored = { consentRevision: 1, enabled: true, observation: "full" };
+  await boot(browser);
+  await until(() =>
+    browser.posted.some((message) => message.type === "control" && message.enabled),
+  );
+  const controls = () => browser.posted.filter((message) => message.type === "control");
+  const beforeAdd = controls().length;
+  browser.managedStored = {
+    observation: "standard",
+    enterpriseConsent: true,
+    consentRevision: 1,
+  };
+  browser.storageChanged.fire({}, "managed");
+  await until(() => controls().length > beforeAdd && controls().at(-1)?.managedPolicy === true);
+  expect(controls().at(-1)).toMatchObject({ enabled: true, managedPolicy: true });
+  const beforeRemove = controls().length;
+  browser.managedStored = {};
+  browser.storageChanged.fire({}, "managed");
+  await until(() => controls().length > beforeRemove && controls().at(-1)?.managedPolicy === false);
+  expect(controls().at(-1)).toMatchObject({ enabled: true, managedPolicy: false });
+});
+
+test("accepting consent reaches the host while owner control remains off", async () => {
+  const browser = new Browser({}, []);
+  browser.stored = { enabled: false };
+  await boot(browser);
+  await popup(browser, { type: "accept", profile: "full" });
+  expect(browser.posted.filter((message) => message.type === "control").at(-1)).toMatchObject({
+    enabled: false,
+    controlBlock: "permission_required",
+    consentRequired: false,
+  });
+});
+
+test("a corrupt owned-group registry is quarantined without stopping the worker", async () => {
+  for (const corrupt of [null, "corrupt"]) {
+    const browser = new Browser({}, []);
+    browser.stored.ownedGroups = corrupt;
+    await boot(browser);
+    await until(() =>
+      browser.posted.some((message) => message.type === "control" && message.enabled === true),
+    );
+    expect(await popup(browser, { type: "get" })).toMatchObject({ enabled: true });
+  }
+});
+
+test("empty and invalid managed storage keep the normal interactive consent gate", async () => {
+  for (const managedStored of [
+    {},
+    { enterpriseConsent: true, consentRevision: 0 },
+    { enabled: "yes" },
+  ]) {
+    const browser = new Browser({}, []);
+    browser.stored = {};
+    browser.managedStored = managedStored;
+    await boot(browser);
+    expect(await popup(browser, { type: "get" })).toMatchObject({
+      enabled: false,
+      consentRequired: true,
+    });
+    expect(browser.posted.some((message) => message.type === "control" && message.enabled)).toBe(
+      false,
+    );
+  }
+});
+
+test("observation off answers recent locally without a host journal request", async () => {
+  const { browser, send } = await worker({ p: P }, [[1, P]]);
+  await send({ type: "claim", group: "p" })();
+  await popup(browser, { type: "accept", profile: "off" });
+  const before = browser.posted.filter((message) => message.type === "journal").length;
+  expect(await popup(browser, { type: "recent", tab: 1 })).toEqual({ lines: [] });
+  expect(browser.posted.filter((message) => message.type === "journal")).toHaveLength(before);
+});
+
+test("owned tabs disable discarding on attach and restore it on release", async () => {
+  const { browser, send } = await worker({ p: P }, [[1, P]]);
+  await send({ type: "claim", group: "p" })();
+  expect(browser.actions).toContain("discardable 1 false");
+  await send({ type: "release", group: "p", close: false })();
+  expect(browser.actions).toContain("discardable 1 true");
+});
+
+test("release restores a tab's original discarding preference", async () => {
+  const { browser, send } = await worker({ p: P }, [[1, P]]);
+  browser.tab(1).autoDiscardable = false;
+  await send({ type: "claim", group: "p" })();
+  expect(browser.actions).toContain("discardable 1 false");
+  await send({ type: "release", group: "p", close: false })();
+  expect(browser.actions.filter((action) => action === "discardable 1 false")).toHaveLength(2);
+  expect(browser.actions).not.toContain("discardable 1 true");
+});
+
+test("long reconnects use a durable MV3 alarm after exponential backoff", async () => {
+  const browser = new Browser({}, []);
+  await boot(browser);
+  // Healthy about answers would reset the backoff; hold later ones so the backoff itself is visible.
+  browser.aboutHeld = deferred();
+  vi.useFakeTimers();
+  try {
+    const hellos = () => browser.posted.filter((message) => message.type === "hello").length;
+    const initial = hellos();
+    for (const wait of [1000, 2000, 4000, 8000, 16000]) {
+      const before = hellos();
+      browser.port.onDisconnect.fire();
+      await vi.advanceTimersByTimeAsync(wait);
+      expect(hellos()).toBe(before + 1);
+    }
+    browser.port.onDisconnect.fire();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(browser.alarmCreated.at(-1)).toBeCloseTo(32_000 / 60_000, 5);
+    const before = hellos();
+    browser.alarms.fire({ name: "nddev-reconnect" });
+    expect(hellos()).toBe(before + 1);
+    expect(hellos()).toBeGreaterThan(initial);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a failed control-tab group creation abandons only that identity and replacement succeeds", async () => {
+  const browser = new Browser({}, []);
+  const owner = managed(browser);
+  await owner.groups.load();
+  browser.failNextGroup = true;
+  await expect(owner.groups.ensure("p")).rejects.toThrow();
+  expect(await owner.groups.inventory()).toMatchObject({ groups: [{ state: "abandoned" }] });
+  const controls = () =>
+    [...browser.tabs.values()].filter((tab) => tab.url.includes("group.html#"));
+  expect(controls()).toHaveLength(1);
+  await owner.groups.ensure("p");
+  expect(controls().length).toBeGreaterThanOrEqual(2);
+  expect(owner.groups.live("p")).toBeDefined();
+});
+
+test("a held detach makes release fail closed in finite time without ending the session", async () => {
+  const { browser, send } = await worker({ p: P }, [[1, P]]);
+  await send({ type: "claim", group: "p" })();
+  const held = deferred();
+  browser.heldDetach.set(1, held);
+  vi.useFakeTimers();
+  let answer: () => Promise<Message>;
+  try {
+    answer = send({ type: "release", group: "p", close: false });
+    for (let attempt = 0; attempt < 100 && !browser.detachAttempts.includes(1); attempt++)
+      await vi.advanceTimersByTimeAsync(10);
+    expect(browser.detachAttempts).toContain(1);
+    await vi.advanceTimersByTimeAsync(10_000);
+  } finally {
+    vi.useRealTimers();
+  }
+  const release = await answer();
+  expect(release.error).toMatchObject({ code: "timeout" });
+  expect(browser.sessions.has(1)).toBe(true);
+  expect(browser.detachAttempts.filter((tab) => tab === 1)).toHaveLength(1);
+  held.resolve();
 });

@@ -16,7 +16,8 @@ const USAGE: &str = "usage:
   nddev-browseruse config [--runtime-dir <absolute path>] [--default-device <name>] [--default-phone <serial>] [--adb-server <host:port>]
   nddev-browseruse skill
   nddev-browseruse devices
-  nddev-browseruse [--device <name>] status
+  nddev-browseruse [--device <name>] status [--explain]
+  nddev-browseruse [--device <name>] doctor
   nddev-browseruse [--device <name>] capabilities
   nddev-browseruse [--device <name>] update
   nddev-browseruse [--device <name>] session new <project>
@@ -418,6 +419,36 @@ fn refused(code: &str, message: &str) -> ExitCode {
 }
 
 #[cfg(any(unix, windows))]
+fn status_explanation(status: &nddev_browseruse::view::Status) -> Vec<&'static str> {
+    let mut explanation = Vec::new();
+    if status.connected == Some(false) {
+        explanation.push("The browser extension is disconnected; start the browser with the admitted extension or reinstall the native registration.");
+    }
+    if status.compatible == Some(false) {
+        explanation
+            .push("The host and extension speak different contracts; update the older side.");
+    }
+    match status.control_block.as_deref() {
+        Some("managed_policy") => explanation.push("Administrator extension policy disables browser control; change the managed policy or contact the administrator."),
+        Some("permission_required") => explanation.push("The owner's extension switch is off; enable browser control in the extension popup."),
+        Some("consent_required") => explanation.push("The owner has not accepted the current disclosure; open the extension popup and review consent."),
+        _ => {}
+    }
+    if status.consent_required == Some(true)
+        && status.control_block.as_deref() != Some("consent_required")
+    {
+        explanation.push("Consent is still required before collection or control starts.");
+    }
+    if status.executor_ready == Some(false) {
+        explanation.push("The configured executor runtime cannot start; reinstall or repair the configured Bun runtime.");
+    }
+    if explanation.is_empty() && status.enabled {
+        explanation.push("Browser control is enabled and the extension is connected.");
+    }
+    explanation
+}
+
+#[cfg(any(unix, windows))]
 fn transport(name: &str) -> Result<device::Transport, ExitCode> {
     let devices = device::Devices::load().map_err(|error| {
         refused(
@@ -777,19 +808,29 @@ async fn client(words: &[&str]) -> ExitCode {
             .capabilities(cancellation)
             .await
             .map(|value| print(&value)),
-        ["status"] => match client.status(cancellation.clone()).await {
-            Ok(mut status) => {
-                let capabilities = client.capabilities(cancellation).await.ok();
-                status.group_control = Some(capabilities.as_ref().is_some_and(|c| c.group_control));
-                status.terminal_groups =
-                    Some(capabilities.as_ref().is_some_and(|c| c.terminal_groups));
-                status.orphan_cleanup =
-                    Some(capabilities.as_ref().is_some_and(|c| c.orphan_cleanup));
-                print(&status);
-                Ok(())
+        _ if matches!(words, ["status"] | ["status", "--explain"] | ["doctor"]) => {
+            let explain = !matches!(words, ["status"]);
+            match client.status(cancellation.clone()).await {
+                Ok(mut status) => {
+                    let capabilities = client.capabilities(cancellation).await.ok();
+                    status.group_control =
+                        Some(capabilities.as_ref().is_some_and(|c| c.group_control));
+                    status.terminal_groups =
+                        Some(capabilities.as_ref().is_some_and(|c| c.terminal_groups));
+                    status.orphan_cleanup =
+                        Some(capabilities.as_ref().is_some_and(|c| c.orphan_cleanup));
+                    if explain {
+                        let mut value = serde_json::to_value(&status).unwrap_or_default();
+                        value["explanation"] = serde_json::json!(status_explanation(&status));
+                        print(&value);
+                    } else {
+                        print(&status);
+                    }
+                    Ok(())
+                }
+                Err(error) => Err(error),
             }
-            Err(error) => Err(error),
-        },
+        }
         ["update"] => client.update(cancellation).await.map(|(reload, restart)| {
             print(&serde_json::json!({ "reload": reload, "restart": restart }))
         }),
@@ -1069,11 +1110,10 @@ fn configure_native(words: &[&str]) -> ExitCode {
 
 #[cfg(any(unix, windows))]
 fn install_host(words: &[&str]) -> ExitCode {
-    let (mut bun, mut executor, mut directory) = (None, None, None);
+    let (mut bun, mut executor, mut explicit_directory) = (None, None, None);
     let mut values = nddev_browseruse::configuration::NativeOverrides::default();
     let mut additional_ids = Vec::new();
-    #[cfg(windows)]
-    let mut browser = None;
+    let mut browsers = Vec::new();
     let mut rest = words;
     while let [flag, value, tail @ ..] = rest {
         match *flag {
@@ -1083,14 +1123,12 @@ fn install_host(words: &[&str]) -> ExitCode {
             "--adb-server" => values.adb_server = Some((*value).into()),
             "--extension-id" if additional_ids.len() < 8 => additional_ids.push((*value).into()),
             // Windows browsers find hosts only through the registry key of a named browser.
-            "--host-dir" if cfg!(unix) => directory = Some(Ok(PathBuf::from(value))),
+            "--host-dir" if cfg!(unix) => explicit_directory = Some(PathBuf::from(value)),
             "--browser" => match install::Browser::parse(value) {
                 Some(chosen) => {
-                    #[cfg(windows)]
-                    {
-                        browser = Some(chosen);
+                    if !browsers.contains(&chosen) {
+                        browsers.push(chosen);
                     }
-                    directory = Some(install::host_directory(chosen));
                 }
                 None => return usage(),
             },
@@ -1098,33 +1136,64 @@ fn install_host(words: &[&str]) -> ExitCode {
         }
         rest = tail;
     }
-    let (Some(bun), Some(executor), Some(directory), []) = (bun, executor, directory, rest) else {
+    let (Some(bun), Some(executor), []) = (bun, executor, rest) else {
         return usage();
     };
-    let installed = directory.and_then(|directory| {
+    if explicit_directory.is_some() && !browsers.is_empty() {
+        return usage();
+    }
+    let directories: Vec<(
+        Option<install::Browser>,
+        Result<PathBuf, nddev_browseruse::IoError>,
+    )> = if let Some(directory) = explicit_directory {
+        vec![(None, Ok(directory))]
+    } else if browsers.is_empty() {
+        return usage();
+    } else {
+        browsers
+            .iter()
+            .map(|browser| (Some(*browser), install::host_directory(*browser)))
+            .collect()
+    };
+    let installed = (|| {
         let host = std::env::current_exe().map_err(|_| nddev_browseruse::IoError::Unavailable)?;
-        let installation = install::install_with_options(
-            &host,
-            &directory,
-            &bun,
-            &executor,
-            &values,
-            &additional_ids,
-        )?;
-        #[cfg(windows)]
-        install::register(
-            browser.ok_or(nddev_browseruse::IoError::InvalidConfiguration)?,
-            &installation.manifest,
-        )?;
-        Ok(installation)
-    });
+        let mut installations = Vec::new();
+        for (_browser, directory) in directories {
+            let directory = directory?;
+            let installation = install::install_with_options(
+                &host,
+                &directory,
+                &bun,
+                &executor,
+                &values,
+                &additional_ids,
+            )?;
+            #[cfg(windows)]
+            install::register(
+                _browser.ok_or(nddev_browseruse::IoError::InvalidConfiguration)?,
+                &installation.manifest,
+            )?;
+            installations.push(installation);
+        }
+        Ok::<Vec<install::Installation>, nddev_browseruse::IoError>(installations)
+    })();
     match installed {
-        Ok(installation) => {
-            print(&serde_json::json!({
-                "manifest": installation.manifest,
-                "config": installation.config,
-                "extension_ids": installation.extension_ids,
-            }));
+        Ok(installations) => {
+            if let [installation] = installations.as_slice() {
+                print(&serde_json::json!({
+                    "manifest": installation.manifest,
+                    "config": installation.config,
+                    "extension_ids": installation.extension_ids,
+                }));
+            } else {
+                print(&serde_json::json!({
+                    "installations": installations.iter().map(|installation| serde_json::json!({
+                        "manifest": installation.manifest,
+                        "config": installation.config,
+                        "extension_ids": installation.extension_ids,
+                    })).collect::<Vec<_>>(),
+                }));
+            }
             ExitCode::SUCCESS
         }
         Err(error) => failed(&Error::Io(error)),

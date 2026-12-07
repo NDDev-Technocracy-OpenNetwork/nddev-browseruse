@@ -173,6 +173,8 @@ const CONTRACT: u64 = crate::protocol::VERSION as u64;
 struct State {
     connected: bool,
     control_block: Option<Refusal>,
+    consent_required: bool,
+    managed_policy: bool,
     /// The contract the connected extension announced; only [`CONTRACT`] is admitted.
     contract: Option<u64>,
     extension: String,
@@ -463,10 +465,16 @@ where
     let ended = loop {
         tokio::select! {
             message = read_message(&mut input) => match message {
-                Ok(Some(body)) => match serde_json::from_slice(&body) {
+                Ok(Some(ReadMessage::Message(body))) => match serde_json::from_slice(&body) {
                     Ok(message) => host.on_extension(message),
                     Err(_) => break "invalid_frame",
                 },
+                Ok(Some(ReadMessage::Oversized)) => {
+                    if let Some(framed) = frame(br#"{"type":"frame_error","error":"frame_too_large"}"#)
+                    {
+                        let _ = host.outbound.try_send(framed);
+                    }
+                }
                 Ok(None) => break "extension_closed",
                 Err(_) => break "invalid_frame",
             },
@@ -501,37 +509,45 @@ fn bind(path: &Path) -> Result<socket::Listener, HostError> {
     Ok(listener)
 }
 
-async fn read_message<R: AsyncRead + Unpin>(reader: &mut R) -> std::io::Result<Option<Vec<u8>>> {
-    loop {
-        let mut header = [0; 4];
-        if reader.read(&mut header[..1]).await? == 0 {
-            return Ok(None);
-        }
-        reader.read_exact(&mut header[1..]).await?;
-        let length = u32::from_ne_bytes(header) as usize;
-        if length > CHROME_FROM_EXTENSION_LIMIT {
-            return Err(std::io::ErrorKind::InvalidData.into());
-        }
-        if length <= FROM_EXTENSION_LIMIT {
-            let mut body = vec![0; length];
-            reader.read_exact(&mut body).await?;
-            return Ok(Some(body));
-        }
+#[derive(Debug, PartialEq, Eq)]
+enum ReadMessage {
+    Message(Vec<u8>),
+    Oversized,
+}
 
-        // Read through the complete frame before looking for another header.
-        let mut buffer = [0; 8192];
-        let mut remaining = length;
-        while remaining != 0 {
-            let chunk = remaining.min(buffer.len());
-            reader.read_exact(&mut buffer[..chunk]).await?;
-            remaining -= chunk;
-        }
-        tracing::warn!(
-            event.name = "browser.extension.message",
-            outcome = "rejected",
-            error.type = "frame_too_large"
-        );
+async fn read_message<R: AsyncRead + Unpin>(
+    reader: &mut R,
+) -> std::io::Result<Option<ReadMessage>> {
+    let mut header = [0; 4];
+    if reader.read(&mut header[..1]).await? == 0 {
+        return Ok(None);
     }
+    reader.read_exact(&mut header[1..]).await?;
+    let length = u32::from_ne_bytes(header) as usize;
+    if length > CHROME_FROM_EXTENSION_LIMIT {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    if length <= FROM_EXTENSION_LIMIT {
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).await?;
+        return Ok(Some(ReadMessage::Message(body)));
+    }
+
+    // Read through the complete frame before looking for another header. The caller tells the
+    // extension why its frame was rejected, then framing continues at the next exact boundary.
+    let mut buffer = [0; 8192];
+    let mut remaining = length;
+    while remaining != 0 {
+        let chunk = remaining.min(buffer.len());
+        reader.read_exact(&mut buffer[..chunk]).await?;
+        remaining -= chunk;
+    }
+    tracing::warn!(
+        event.name = "browser.extension.message",
+        outcome = "rejected",
+        error.type = "frame_too_large"
+    );
+    Ok(Some(ReadMessage::Oversized))
 }
 
 /// Native messaging framing: a native-endian u32 length, then UTF-8 JSON.
@@ -709,6 +725,7 @@ fn control_block(message: &Value) -> Option<Refusal> {
         Some("host_unavailable") => Some(Refusal::HostUnavailable),
         Some("extension_unavailable") => Some(Refusal::ExtensionUnavailable),
         Some("consent_required") => Some(Refusal::ConsentRequired),
+        Some("managed_policy") => Some(Refusal::ManagedPolicy),
         Some("permission_required") => Some(Refusal::PermissionRequired),
         // Older workers only send the effective enabled flag.
         _ if message["enabled"].as_bool() == Some(true) => None,
@@ -938,7 +955,7 @@ impl Host {
                 Some(event) => match event.error {
                     None => tracing::info!(event.name = event.name, outcome = event.outcome),
                     Some(error) => {
-                        tracing::warn!(event.name = event.name, outcome = event.outcome, error.type = error)
+                        tracing::warn!(event.name = event.name, outcome = event.outcome, error.type = error, cdp.method = event.method.as_deref().unwrap_or(""))
                     }
                 },
                 None => {
@@ -950,6 +967,8 @@ impl Host {
                 let first = !state.connected;
                 state.connected = true;
                 state.control_block = control_block(&message);
+                state.consent_required = message["consentRequired"].as_bool() == Some(true);
+                state.managed_policy = message["managedPolicy"].as_bool() == Some(true);
                 state.contract = message["contract"].as_u64();
                 state.downloads = message["downloads"].as_bool() == Some(true);
                 state.parts = message["parts"].as_bool() == Some(true);
@@ -1028,7 +1047,11 @@ impl Host {
             Some("observation") => {
                 self.observe(observation::Observation::parse(&message["profile"]))
             }
-            Some("control") => self.on_control(control_block(&message)),
+            Some("control") => self.on_control(
+                control_block(&message),
+                message["consentRequired"].as_bool(),
+                message["managedPolicy"].as_bool(),
+            ),
             Some("record") => {
                 let host = self.clone();
                 tokio::spawn(async move { host.record(&message).await });
@@ -1200,9 +1223,11 @@ impl Host {
                 Some("host_unavailable") => Failure::Refused(Refusal::HostUnavailable),
                 Some("extension_unavailable") => Failure::Refused(Refusal::ExtensionUnavailable),
                 Some("consent_required") => Failure::Refused(Refusal::ConsentRequired),
+                Some("managed_policy") => Failure::Refused(Refusal::ManagedPolicy),
                 Some("target_closed") => Failure::Refused(Refusal::TargetClosed),
                 Some("cleanup_unconfirmed") => Failure::Refused(Refusal::CleanupUnconfirmed),
                 Some("capacity") => Failure::Refused(Refusal::Capacity),
+                Some("timeout") => Failure::Refused(Refusal::Timeout),
                 _ => Failure::Cdp(cdp_error(error["message"].as_str().unwrap_or_default())),
             }),
         };
@@ -1475,9 +1500,20 @@ impl Host {
     }
 
     /// A policy block immediately denies new work. The owned sweep drains existing sessions.
-    fn on_control(&self, block: Option<Refusal>) {
+    fn on_control(
+        &self,
+        block: Option<Refusal>,
+        consent_required: Option<bool>,
+        managed_policy: Option<bool>,
+    ) {
         let mut state = self.state();
         state.control_block = block;
+        if let Some(value) = consent_required {
+            state.consent_required = value;
+        }
+        if let Some(value) = managed_policy {
+            state.managed_policy = value;
+        }
         if let Some(reason) = block {
             Self::seal(&mut state, reason);
         }
@@ -1742,6 +1778,7 @@ impl Host {
                 let state = self.state();
                 Ok(Reply::Status(view::Status {
                     enabled: state.connected && state.control_block.is_none(),
+                    connected: Some(state.connected),
                     observation: Some(state.observation.as_str().to_owned()),
                     browser: state.browser.clone(),
                     extension: state.extension.clone(),
@@ -1758,6 +1795,9 @@ impl Host {
                     }),
                     compatible: (state.connected && state.contract != Some(CONTRACT))
                         .then_some(false),
+                    control_block: state.control_block.map(|reason| reason.code().to_owned()),
+                    consent_required: state.connected.then_some(state.consent_required),
+                    managed_policy: state.connected.then_some(state.managed_policy),
                     executor_ready: runtime_error.map(|_| false),
                     executor_error: runtime_error.map(|error| error.code().to_owned()),
                     group_control: None,
@@ -2341,6 +2381,9 @@ impl Host {
             return Err(Refusal::ExtensionUnavailable);
         }
         if exact_close {
+            if matches!(&released, Err(Refusal::Timeout)) {
+                return Err(Refusal::Timeout);
+            }
             if released.as_ref() != Ok(&expected) {
                 return Err(Refusal::CleanupUnconfirmed);
             }
@@ -2430,7 +2473,12 @@ impl Host {
                     .map_err(|_| Refusal::ExecutorUnavailable)?;
             }
         };
-        tokio::time::timeout(EXTENSION_REPLY, drained)
+        let drain_deadline = if self.state().connected {
+            EXTENSION_REPLY
+        } else {
+            Duration::from_millis(250)
+        };
+        tokio::time::timeout(drain_deadline, drained)
             .await
             .map_err(|_| Refusal::Timeout)??;
         // An unacknowledged old browser action forbids project replacement.
@@ -2444,7 +2492,7 @@ impl Host {
         {
             return Err(Refusal::Timeout);
         }
-        if release && opened && !terminal {
+        if release && opened && !terminal && self.state().connected {
             self.release_browser(project, life, close_tabs, false)
                 .await?;
             self.release_cdp(life);
@@ -2931,7 +2979,7 @@ mod tests {
         let mut reader = framed.as_slice();
         assert_eq!(
             read_message(&mut reader).await.unwrap().unwrap(),
-            br#"{"type":"hello"}"#
+            ReadMessage::Message(br#"{"type":"hello"}"#.to_vec())
         );
         assert!(read_message(&mut reader).await.unwrap().is_none());
         assert!(frame(&vec![b' '; TO_EXTENSION_LIMIT + 1]).is_none());
@@ -2966,6 +3014,9 @@ mod tests {
         let mut count = None;
         let mut index = 0;
         while let Some(message) = read_message(&mut reader).await.unwrap() {
+            let ReadMessage::Message(message) = message else {
+                panic!("part must be a message")
+            };
             assert!(message.len() <= TO_EXTENSION_LIMIT);
             let part: Value = serde_json::from_slice(&message).unwrap();
             assert_eq!(

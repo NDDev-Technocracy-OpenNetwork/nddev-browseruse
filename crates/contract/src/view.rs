@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 #[serde(deny_unknown_fields)]
 pub struct Status {
     pub enabled: bool,
+    /// Whether the browser extension is connected to this host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connected: Option<bool>,
     /// The owner's observation profile: full, standard or off (docs/observability.md).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observation: Option<String>,
@@ -21,6 +24,15 @@ pub struct Status {
     /// until one of them is updated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compatible: Option<bool>,
+    /// Stable reason browser control is unavailable, when the extension reported one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control_block: Option<String>,
+    /// Whether the connected extension still waits for interactive consent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consent_required: Option<bool>,
+    /// Whether administrator-managed extension policy is present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed_policy: Option<bool>,
     /// False when the host's configured executor runtime cannot start. Omitted when healthy so
     /// older clients receive the unchanged Status shape.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -125,6 +137,7 @@ mod tests {
     fn healthy_status_omits_executor_fields_and_unhealthy_status_serializes_them() {
         let healthy = Status {
             enabled: true,
+            connected: Some(true),
             observation: Some("full".into()),
             browser: "Chrome/159.0.0.0".into(),
             extension: "0.2.11".into(),
@@ -134,6 +147,9 @@ mod tests {
                 commit: "0000000".into(),
             }),
             compatible: None,
+            control_block: None,
+            consent_required: None,
+            managed_policy: None,
             executor_ready: None,
             executor_error: None,
             group_control: None,

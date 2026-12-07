@@ -23,6 +23,9 @@
   "linkMismatch": {
     "message": "Update needed"
   },
+  "managedPolicy": {
+    "message": "Managed by organization policy"
+  },
   "mismatch": {
     "message": "Update the extension and local host to matching versions."
   },

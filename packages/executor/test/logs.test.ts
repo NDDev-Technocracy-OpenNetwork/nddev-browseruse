@@ -71,3 +71,17 @@ test("a page the agent closes itself is no news; one closed by someone else is",
     "[WARNING] Page closed (url: https://example.com/) for state.page. Assign an open page to state.page before using it again, for example with await context.newPage().",
   ]);
 });
+
+test("page notices are capped and the dropped count is reported once", () => {
+  const { events } = fakePage(["page"]);
+  notified();
+  for (let index = 0; index < 205; index++)
+    events.emit("pageerror", { message: `failure ${index}` });
+  const notices = notified();
+  expect(notices).toHaveLength(201);
+  expect(notices[0]).toContain("failure 0");
+  expect(notices[198]).toContain("failure 198");
+  expect(notices[199]).toContain("failure 199");
+  expect(notices[200]).toBe("[WARNING] 5 earlier page notices were dropped.");
+  expect(notified()).toEqual([]);
+});

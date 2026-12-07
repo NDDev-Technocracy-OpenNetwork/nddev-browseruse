@@ -1,0 +1,22 @@
+{
+  "type": "object",
+  "properties": {
+    "enabled": {
+      "type": "boolean"
+    },
+    "observation": {
+      "type": "string",
+      "enum": [
+        "off",
+        "standard",
+        "full"
+      ]
+    },
+    "enterpriseConsent": {
+      "type": "boolean"
+    },
+    "consentRevision": {
+      "type": "integer"
+    }
+  }
+}

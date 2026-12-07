@@ -150,10 +150,13 @@ impl Host {
     pub(super) async fn recent(&self, message: &Value) {
         let project = message["group"].as_str().unwrap_or_default().to_owned();
         let directory = self.config.activity.join(&project);
-        let lines = if crate::protocol::valid_project(&project) {
+        let lines = if crate::protocol::valid_project(&project)
+            && self.state().observation == Observation::Full
+        {
             tokio::task::spawn_blocking(move || {
                 let query = crate::activity::Query {
                     last: RECENT,
+                    tail: true,
                     ..Default::default()
                 };
                 crate::activity::read(&directory, &query).unwrap_or_default()

@@ -37,6 +37,8 @@ pub struct Query {
     pub full: bool,
     /// Print this stored body instead of records.
     pub body: Option<String>,
+    /// Read only the newest file's bounded tail. Used by interactive views, not filters.
+    pub tail: bool,
 }
 
 impl Query {
@@ -162,6 +164,41 @@ pub fn read(directory: &Path, query: &Query) -> std::io::Result<Vec<String>> {
     };
     let mut lines = std::collections::VecDeque::with_capacity(query.last);
     for file in chosen {
+        if query.tail
+            && !query.all
+            && query.kind.is_none()
+            && query.grep.is_none()
+            && query.exec.is_none()
+            && !query.errors
+        {
+            use std::io::{Read, Seek, SeekFrom};
+            let mut opened = std::fs::File::open(file)?;
+            let length = opened.metadata()?.len();
+            let tail = length.min(1024 * 1024);
+            opened.seek(SeekFrom::End(-(tail as i64)))?;
+            let mut bytes = vec![0; tail as usize];
+            opened.read_exact(&mut bytes)?;
+            let mut text = String::from_utf8_lossy(&bytes).into_owned();
+            if length > tail
+                && let Some((_, rest)) = text.split_once('\n')
+            {
+                text = rest.to_owned();
+            }
+            for line in text.lines() {
+                let Ok(record) = serde_json::from_str::<Value>(line) else {
+                    continue;
+                };
+                if lines.len() == query.last {
+                    lines.pop_front();
+                }
+                lines.push_back(if query.full {
+                    line.to_owned()
+                } else {
+                    thin(record).to_string()
+                });
+            }
+            continue;
+        }
         for line in BufReader::new(std::fs::File::open(file)?).lines() {
             let line = line?;
             let Ok(record) = serde_json::from_str::<Value>(&line) else {
@@ -548,6 +585,31 @@ mod tests {
         )
         .unwrap();
         assert!(last[0].contains("boom"));
+    }
+
+    #[test]
+    fn the_tail_view_reads_the_bounded_end_of_a_large_newest_journal() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("1-new.jsonl");
+        let mut content = String::new();
+        for index in 0..30_000 {
+            content.push_str(&format!(
+                "{{\"type\":\"execution\",\"exec\":{index},\"ok\":true}}\n"
+            ));
+        }
+        std::fs::write(path, &content).unwrap();
+        let lines = read(
+            directory.path(),
+            &Query {
+                tail: true,
+                ..Query::default()
+            },
+        )
+        .unwrap();
+        assert!(!lines.is_empty());
+        assert!(lines.len() < 30_000);
+        assert!(!lines.iter().any(|line| line.contains("\"exec\":0")));
+        assert!(lines.iter().any(|line| line.contains("\"exec\":29999")));
     }
 
     #[test]

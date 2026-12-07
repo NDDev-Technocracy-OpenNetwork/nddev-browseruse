@@ -120,6 +120,7 @@ pub enum OwnershipState {
     Orphaned,
     Quarantined,
     Kept,
+    Abandoned,
 }
 
 #[derive(Clone, Serialize, Deserialize, ToSchema)]

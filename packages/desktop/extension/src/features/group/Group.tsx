@@ -5,6 +5,13 @@ import { LanguageSwitcher } from "../shared/LanguageSwitcher.js";
 import { Analytics } from "./Analytics.js";
 import { duration } from "./format.js";
 
+function withTimeout<T>(answer: Promise<T>, ms: number): Promise<T> {
+  return Promise.race([
+    answer,
+    new Promise<T>((_, reject) => setTimeout(() => reject(new Error("request_timeout")), ms + 500)),
+  ]);
+}
+
 export function Group({ config }: { config: FrontendConfig }) {
   const { t, language } = useLocale();
   const [current, setCurrent] = useState<{ value: GroupDashboard; at: number }>();
@@ -55,7 +62,10 @@ export function Group({ config }: { config: FrontendConfig }) {
     gate.current.revision++;
     setEnding(true);
     try {
-      await chrome.runtime.sendMessage({ type: "group", action: keep ? "keep" : "close", id });
+      await withTimeout(
+        chrome.runtime.sendMessage({ type: "group", action: keep ? "keep" : "close", id }),
+        config.ownerReplyMs,
+      );
     } catch {
       // The control tab may have closed its own response channel. Do not replay the write.
     } finally {

@@ -5,6 +5,7 @@ import { consoleText, shortSource, shortUrl } from "./format";
 import { matches, type Search } from "./text";
 
 const LIMIT = 5000;
+const NOTICES_LIMIT = 200;
 
 type Log = { entries: string[]; read: number };
 const logs = new WeakMap<Page, Log>();
@@ -12,6 +13,15 @@ const logs = new WeakMap<Page, Log>();
 const all = new Set<Log>();
 // Errors and new tabs of the pages an agent keeps in `state`, printed with its next result.
 let notices: string[] = [];
+let droppedNotices = 0;
+
+function notice(entry: string): void {
+  if (notices.length < NOTICES_LIMIT) {
+    notices.push(entry);
+    return;
+  }
+  droppedNotices++;
+}
 
 /** Starts recording a page; `keys` names the `state` keys that hold a page, whose errors, popups
  * and closing an agent's results report. */
@@ -44,13 +54,14 @@ export function attach(page: Page, context: BrowserContext, keys: (page: Page) =
   });
   page.on("pageerror", (error) => {
     push(`[pageerror] ${consoleText([error.message])}`);
-    if (keys(page).length > 0)
-      notices.push(`[PAGE ERROR] ${shortUrl(page.url())}: ${error.message}`);
+    if (keys(page).length > 0) {
+      notice(`[PAGE ERROR] ${shortUrl(page.url())}: ${error.message}`);
+    }
   });
   page.on("popup", (popup) => {
     if (keys(page).length === 0) return;
     const index = context.pages().indexOf(popup);
-    notices.push(
+    notice(
       `[WARNING] New page opened from ${shortUrl(page.url())} (index ${index}, initial url: ${shortUrl(popup.url())}); it is context.pages()[${index}]`,
     );
   });
@@ -66,7 +77,7 @@ export function attach(page: Page, context: BrowserContext, keys: (page: Page) =
     const held = keys(page);
     if (held.length === 0 || closing) return;
     const names = held.map((key) => `state.${key}`).join(", ");
-    notices.push(
+    notice(
       `[WARNING] Page closed (url: ${shortUrl(page.url())}) for ${names}. Assign an open page to ${names.split(", ")[0]} before using it again, for example with await context.newPage().`,
     );
   });
@@ -124,6 +135,10 @@ export function clearAllLogs(): void {
 /** The notices collected since the last execution, which its output carries. */
 export function notified(): string[] {
   const current = notices;
+  if (droppedNotices > 0) {
+    current.push(`[WARNING] ${droppedNotices} earlier page notices were dropped.`);
+    droppedNotices = 0;
+  }
   notices = [];
   return current;
 }

@@ -37,7 +37,10 @@ untouched. `--keep-tabs` retains the pages in a marked group. An abandoned sessi
 five minutes without work; a running execution or active recording suspends that lease.
 Merely looking at analytics does not renew it.
 Losing the native host also ends its groups. Closing, moving or navigating the service tab ends
-its old group while preserving a tab the owner took back.
+its old group while preserving a tab the owner took back. Such a generation is
+recorded as abandoned: its verified site tabs are never deleted later, the old
+identity cannot wedge ownership recovery, and a new live generation may replace it.
+The ownership inventory reports it as `abandoned` until the generation is retired.
 
 Recovery uses a bounded local registry together with a unique service tab, including after
 browser group IDs change. Conflicting or duplicated markers preserve the browser area and refuse
@@ -64,7 +67,10 @@ recording's capture at its configured maximum duration even if no more frames ar
 
 ## Browsers
 
-`install --browser` registers the host for one browser's user profile root:
+`install --browser` registers the host for one browser's user profile root. It
+can be repeated to register several supported browser channels in one command.
+The output lists every installation; a registration failure is reported as an
+error rather than silently ignored:
 
 | Name | Browser |
 |---|---|
@@ -229,8 +235,17 @@ query parameters on the XML URL. Verify both assets against the release's
 
 The release embeds the GitHub feed by default. A release administrator can
 supply `NDDEV_BROWSERUSE_CRX_UPDATE_URL` in the signing environment for a different
-embedded HTTPS feed. For an existing CRX, configure policy to override its
-embedded feed and generate XML for the mirror's CRX URL without re-signing:
+embedded HTTPS feed, and `NDDEV_BROWSERUSE_CRX_CODEBASE` for the CRX URL written
+into that feed:
+
+```sh
+NDDEV_BROWSERUSE_CRX_UPDATE_URL=https://downloads.example.com/browseruse/update.xml \
+NDDEV_BROWSERUSE_CRX_CODEBASE=https://downloads.example.com/browseruse/vVERSION/nddev-browseruse-VERSION.crx \
+  .tools/bin/nddev-browseruse-tools release-assemble /absolute/input /absolute/output
+```
+
+For an existing CRX, configure policy to override its embedded feed and
+generate XML for the mirror's CRX URL without re-signing:
 
 ```sh
 just update-xml /absolute/nddev-browseruse-VERSION.crx \
@@ -241,9 +256,89 @@ just update-xml /absolute/nddev-browseruse-VERSION.crx \
 Check the applied policy in `chrome://policy`, the installed ID and version in
 `chrome://extensions`, and the native handshake with `nddev-browseruse status`.
 Chrome installs and updates the extension with Developer Mode off. A fresh
-managed installation has separate extension storage and requires the owner's
-consent before control starts. For migration from the unpacked ID, drain the
-old sessions before switching and accept the disclosure in the managed popup.
+managed installation has separate extension storage. Without enterprise consent
+policy it requires the owner's consent before control starts, exactly as an
+unmanaged installation does.
+
+The extension also declares Chrome managed storage. An administrator can publish
+this optional schema-validated policy beside force installation:
+
+```json
+{
+  "enabled": true,
+  "observation": "standard",
+  "enterpriseConsent": true,
+  "consentRevision": 1
+}
+```
+
+`enabled` and `observation`, when present, are enforced over the owner's local
+choices. `enterpriseConsent` applies only with a `consentRevision` greater than
+or equal to the extension's current disclosure revision. The popup keeps a
+non-blocking "Managed by organization policy" notice and locks the overridden
+controls; it never silently changes or deletes the owner's stored choices, and
+the local choices apply again when the policy is removed. Empty managed storage,
+an unmanaged installation, absent managed-storage support and a normal Chrome
+Web Store installation keep the same explicit consent gate as before. Policy
+changes are read live through `chrome.storage.onChanged` in the `managed` area.
+
+On Linux the administrator writes a Chrome policy file below
+`/etc/opt/chrome/policies/managed/`; its extension-managed-storage shape is:
+
+```json
+{
+  "3rdparty": {
+    "extensions": {
+      "<extension-id>": {
+        "enabled": true,
+        "observation": "standard",
+        "enterpriseConsent": true,
+        "consentRevision": 1
+      }
+    }
+  }
+}
+```
+
+On Windows the same values live in the registry key
+`HKLM\Software\Policies\Google\Chrome\3rdparty\extensions\<extension-id>\policy`
+(or the same key under `HKCU`): booleans and integers as DWORD values and
+`observation` as a string.
+
+On macOS through Chrome Enterprise Core, the Admin console's policy-for-extensions
+JSON uses `Value` wrappers:
+
+```json
+{"enabled":{"Value":true},"observation":{"Value":"full"},"enterpriseConsent":{"Value":true},"consentRevision":{"Value":1}}
+```
+
+A custom preference plist for the domain
+`com.google.Chrome.extensions.<extension-id>` carries the four unwrapped schema keys
+directly. A `.mobileconfig` payload of type `com.apple.ManagedClient.preferences`
+places that exact dictionary inside `Forced` -> `mcx_preference_settings`, as
+[Chrome's extension policy format](https://www.chromium.org/administrators/configuring-policy-for-extensions/) describes:
+
+```xml
+<dict>
+  <key>enabled</key><true/>
+  <key>observation</key><string>full</string>
+  <key>enterpriseConsent</key><true/>
+  <key>consentRevision</key><integer>1</integer>
+</dict>
+```
+
+In every operating-system shape the extension reads only the validated managed
+values above; installation policy such as `ExtensionSettings` remains separate.
+
+`nddev-browseruse status` reports the additive `control_block`,
+`consent_required` and `managed_policy` diagnostics when the extension supplies
+them. `status --explain` (or `doctor`) adds a short remediation explanation for
+a disconnected extension, consent, the owner's switch, managed policy and an
+executor startup failure.
+
+For migration from the unpacked ID, drain the old sessions before switching and,
+when no valid enterprise consent policy exists, accept the disclosure in the
+managed popup.
 
 A staged Chrome update pauses new session admission while existing sessions can
 finish and close. The extension reloads after the host acknowledges the drain.

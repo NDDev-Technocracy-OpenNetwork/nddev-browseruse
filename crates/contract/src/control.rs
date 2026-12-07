@@ -191,6 +191,8 @@ pub enum Refusal {
     HostInterrupted,
     #[error("the browser extension is waiting for the owner to accept its consent prompt")]
     ConsentRequired,
+    #[error("agent browser control is disabled by organization policy")]
+    ManagedPolicy,
     #[error("the session is already executing")]
     Busy,
     #[error("the session or tab limit is reached")]
@@ -223,6 +225,7 @@ impl Refusal {
             Self::HostUnavailable => "host_unavailable",
             Self::HostInterrupted => "host_interrupted",
             Self::ConsentRequired => "consent_required",
+            Self::ManagedPolicy => "managed_policy",
             Self::Busy => "busy",
             Self::Capacity => "capacity",
             Self::SessionNotFound => "session_not_found",
@@ -256,11 +259,12 @@ pub fn valid_code(code: &str) -> bool {
 }
 
 /// One event the extension reports about its own Chrome work, as the host emits it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExtensionEvent {
     pub name: &'static str,
     pub outcome: &'static str,
     pub error: Option<&'static str>,
+    pub method: Option<String>,
 }
 
 const EXTENSION_EVENTS: [&str; 5] = [
@@ -271,22 +275,25 @@ const EXTENSION_EVENTS: [&str; 5] = [
     "browser.group.cleanup",
 ];
 const EXTENSION_OUTCOMES: [&str; 3] = ["ok", "rejected", "error"];
-const EXTENSION_ERRORS: [&str; 5] = [
+const EXTENSION_ERRORS: [&str; 6] = [
     "attach_failed",
     "target_changed",
     "reattach_limit",
     "timeout",
     "cleanup_failed",
+    "setup_failed",
 ];
 
 /// Accepts a telemetry message from the extension only when every field is one of the fixed names,
 /// outcomes and error types and nothing else is attached, so no page data passes through.
 pub fn extension_event(message: &serde_json::Value) -> Option<ExtensionEvent> {
     let fields = message.as_object()?;
-    if fields
-        .keys()
-        .any(|key| !matches!(key.as_str(), "type" | "event" | "outcome" | "error"))
-    {
+    if fields.keys().any(|key| {
+        !matches!(
+            key.as_str(),
+            "type" | "event" | "outcome" | "error" | "method"
+        )
+    }) {
         return None;
     }
     let pick = |allowed: &[&'static str], value: &serde_json::Value| {
@@ -301,10 +308,26 @@ pub fn extension_event(message: &serde_json::Value) -> Option<ExtensionEvent> {
         value => Some(pick(&EXTENSION_ERRORS, value)?),
     };
     // A failure names its type; a success names none.
+    let method = match &message["method"] {
+        serde_json::Value::Null => None,
+        value => {
+            let method = value.as_str()?;
+            (method.len() <= 128
+                && method.split('.').count() == 2
+                && method
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'.'))
+            .then(|| method.to_owned())
+        }
+    };
+    if message.get("method").is_some() && method.is_none() {
+        return None;
+    }
     ((outcome == "ok") == error.is_none()).then_some(ExtensionEvent {
         name,
         outcome,
         error,
+        method,
     })
 }
 
@@ -405,6 +428,7 @@ mod tests {
             Refusal::PermissionRequired,
             Refusal::StaleDocument,
             Refusal::Timeout,
+            Refusal::ManagedPolicy,
         ] {
             let wire = serde_json::to_value(refusal).unwrap();
             assert_eq!(wire, refusal.code());
@@ -421,7 +445,8 @@ mod tests {
             Some(ExtensionEvent {
                 name: "browser.target.reattached",
                 outcome: "ok",
-                error: None
+                error: None,
+                method: None,
             })
         );
         assert_eq!(
@@ -429,7 +454,13 @@ mod tests {
                 .map(|event| event.error),
             Some(Some("reattach_limit"))
         );
+        assert_eq!(
+            event(serde_json::json!({ "type": "telemetry", "event": "browser.target.reattached", "outcome": "rejected", "error": "setup_failed", "method": "Page.enable" }))
+                .and_then(|event| event.method),
+            Some("Page.enable".to_owned())
+        );
         for refused in [
+            serde_json::json!({ "type": "telemetry", "event": "browser.target.reattached", "outcome": "rejected", "error": "setup_failed", "method": "https://x.test/" }),
             serde_json::json!({ "type": "telemetry", "event": "browser.page.visited", "outcome": "ok" }),
             serde_json::json!({ "type": "telemetry", "event": "browser.target.reattached", "outcome": "ok", "url": "https://x.test/" }),
             serde_json::json!({ "type": "telemetry", "event": "browser.target.reattached", "outcome": "rejected", "error": "https://x.test/" }),
