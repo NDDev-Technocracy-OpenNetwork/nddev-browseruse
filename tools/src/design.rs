@@ -11,6 +11,7 @@ const WEB: &str = "packages/desktop/extension/vendor/design-system";
 const MANIFEST: &str = "packages/desktop/extension/vendor/design-fonts.json";
 const FONTS: &str = "packages/desktop/extension/styles/fonts.css";
 const BADGE: &str = "packages/desktop/extension/design-values.json";
+const REPOSITORY: &str = "https://github.com/NDDev-Technocracy-Design/nddev-opennetwork-design";
 
 fn badge() -> Result<Vec<u8>> {
     let tokens: Value = serde_json::from_slice(&fs::read(Path::new(WEB).join("tokens.json"))?)?;
@@ -99,6 +100,16 @@ fn field<'a>(value: &'a Value, name: &str) -> Result<&'a str> {
         .ok_or_else(|| format!("missing DS field {name}").into())
 }
 
+fn archive_url(lock: &Value) -> Result<&str> {
+    let url = field(lock, "archive")?;
+    if field(lock, "repository")? != REPOSITORY
+        || !url.starts_with(&format!("{REPOSITORY}/releases/download/"))
+    {
+        return Err("unexpected DS archive origin".into());
+    }
+    Ok(url)
+}
+
 fn fonts() -> Result<String> {
     let manifest: Value = serde_json::from_slice(&fs::read(MANIFEST)?)?;
     let mut css = String::from(
@@ -131,6 +142,7 @@ fn fonts() -> Result<String> {
 
 pub(super) fn check() -> Result {
     let lock: Value = serde_json::from_slice(&fs::read("design-system.lock.json")?)?;
+    archive_url(&lock)?;
     if tree_hash(Path::new(WEB))? != field(&lock, "webSha256")?
         || hash(Path::new(MANIFEST))? != field(&lock, "fontManifestSha256")?
     {
@@ -147,11 +159,10 @@ pub(super) fn check() -> Result {
 
 pub(super) fn vendor() -> Result {
     let lock: Value = serde_json::from_slice(&fs::read("design-system.lock.json")?)?;
+    let url = archive_url(&lock)?;
     let archive = Path::new(".tools/design-release/archive.tar.gz");
     fs::create_dir_all(archive.parent().ok_or("invalid DS cache")?)?;
     if !archive.is_file() {
-        let url = field(&lock, "archive")?;
-        if !url.starts_with("https://github.com/NDDev-Technocracy-OpenNetwork/nddev-opennetwork-design-system/releases/download/") { return Err("unexpected DS archive origin".into()); }
         run(
             "curl",
             &[
@@ -211,4 +222,23 @@ pub(super) fn vendor() -> Result {
     )?;
     generate()?;
     check()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pinned_archive_uses_the_canonical_release_repository() -> Result {
+        let mut lock: Value = serde_json::from_str(include_str!("../../design-system.lock.json"))?;
+        assert_eq!(archive_url(&lock)?, field(&lock, "archive")?);
+
+        let archive = lock["archive"].clone();
+        lock["archive"] = serde_json::json!(format!("{REPOSITORY}-other/releases/download/file"));
+        assert!(archive_url(&lock).is_err());
+        lock["archive"] = archive;
+        lock["repository"] = serde_json::json!("https://github.com/example/design");
+        assert!(archive_url(&lock).is_err());
+        Ok(())
+    }
 }

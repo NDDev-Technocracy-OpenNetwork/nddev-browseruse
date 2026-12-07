@@ -1,4 +1,4 @@
-//! Repeatable project operations. Build this helper on a build host before running checks on USA.
+//! Repeatable project operations. Prepare this helper and its dependencies before running offline source checks.
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
