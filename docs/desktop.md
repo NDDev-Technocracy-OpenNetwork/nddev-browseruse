@@ -312,8 +312,11 @@ JSON uses `Value` wrappers:
 {"enabled":{"Value":true},"observation":{"Value":"full"},"enterpriseConsent":{"Value":true},"consentRevision":{"Value":1}}
 ```
 
-A local plist or mobileconfig payload instead uses the preference domain
-`com.google.Chrome.extensions.<extension-id>` with the four unwrapped schema keys:
+A custom preference plist for the domain
+`com.google.Chrome.extensions.<extension-id>` carries the four unwrapped schema keys
+directly. A `.mobileconfig` payload of type `com.apple.ManagedClient.preferences`
+places that exact dictionary inside `Forced` -> `mcx_preference_settings`, as
+[Chrome's extension policy format](https://www.chromium.org/administrators/configuring-policy-for-extensions/) describes:
 
 ```xml
 <dict>
