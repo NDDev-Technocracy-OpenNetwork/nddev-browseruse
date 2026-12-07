@@ -1,9 +1,9 @@
 {
-  "repository": "https://github.com/NDDev-Technocracy-OpenNetwork/nddev-opennetwork-design-system",
+  "repository": "https://github.com/NDDev-Technocracy-Design/nddev-opennetwork-design",
   "repositoryId": 1411020218,
   "revision": "dbdf11b27fc6245b7942ad3e271f171602fce931",
   "tag": "v0.0.1-alpha.9",
-  "archive": "https://github.com/NDDev-Technocracy-OpenNetwork/nddev-opennetwork-design-system/releases/download/v0.0.1-alpha.9/opennetwork-design-system-0.0.1-alpha.9.tar.gz",
+  "archive": "https://github.com/NDDev-Technocracy-Design/nddev-opennetwork-design/releases/download/v0.0.1-alpha.9/opennetwork-design-system-0.0.1-alpha.9.tar.gz",
   "archiveSha256": "d0fb66e27dee47fad908dd42b0d3e91087831eeda782c4efff28d1c6846ced38",
   "archiveBytes": 8619329,
   "directory": "opennetwork-design-system-0.0.1-alpha.9",

@@ -89,9 +89,10 @@ On a build host, run `just setup`, then `just verify`. Setup builds the Rust
 project helper and installs pinned dependencies. It first reuses a matching Bun
 from the project or PATH; npm is only a native-runtime bootstrap when neither is
 available. Both JavaScript dependency graphs are installed and run with Bun.
-Check is read-only and offline;
-its prepared helper and dependencies can be copied to USA from the build host.
-Tests, builds and isolated browser acceptance run on build hosts only.
+Run `just check` from a prepared checkout. It is read-only and offline and does
+not build the product. The helper and pinned dependencies must already be
+available for the checkout and compatible with the check host's platform.
+Tests, builds and isolated browser acceptance run on supported build hosts.
 
 The browser check uses `NDDEV_BROWSERUSE_TEST_CHROME` when explicitly supplied, or downloads
 the pinned Chrome for Testing archive after checking its size and SHA-256.
@@ -427,7 +428,7 @@ contracts. This build-only directory is excluded from native and store packets.
 
 ## Preparing a distribution without registering a browser
 
-On the Ubuntu PC/build runner, use a clean Git checkout:
+On a supported Linux build host, use a clean Git checkout:
 
 ```sh
 just setup
