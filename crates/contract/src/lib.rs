@@ -24,6 +24,10 @@ pub use native::{AdbSettings, NativeSettings};
 /// The most bytes accepted from one native extension message.
 pub const EXTENSION_MESSAGE_BYTES: usize = 32 * 1_048_576;
 
+const fn command_timeout_ms() -> u32 {
+    30_000
+}
+
 const fn extension_message_bytes() -> u32 {
     EXTENSION_MESSAGE_BYTES as u32
 }
@@ -71,6 +75,8 @@ pub struct FrontendConfig {
     /// Milliseconds for one browser setup command, per command.
     pub setup_timeout_ms: u32,
     /// Milliseconds for one ordinary browser command or a whole reattach replay.
+    #[serde(default = "command_timeout_ms")]
+    #[schema(required = true)]
     pub command_timeout_ms: u32,
     /// Milliseconds for a popup recorder or journal response, per request.
     pub owner_reply_ms: u32,
@@ -93,7 +99,7 @@ pub struct FrontendConfig {
     pub install_url: String,
 }
 
-/// Values are composed only here; a duplicated, missing or unknown setting is rejected.
+/// Values are composed only here; duplicated, unknown or missing required settings are rejected.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
@@ -332,6 +338,27 @@ shellBytes = 1048576
         assert!(Settings::parse(CONFIG, "[public]\nconsentRevision=2").is_err());
         assert!(Settings::parse(CONFIG, "[public]\nsecret=1").is_err());
         assert!(Settings::parse(&CONFIG.replace("refreshMs = 500", ""), "").is_err());
+    }
+
+    #[test]
+    fn v0_2_19_settings_default_only_a_missing_command_timeout() {
+        let legacy = include_str!("../../../tests/fixtures/common-v0.2.19.toml");
+        let parsed = Settings::parse(legacy, "").unwrap();
+        assert_eq!(parsed.public.command_timeout_ms, 30_000);
+        for timeout in [1000, 25_000, 60_000] {
+            let profile = format!("[public]\ncommandTimeoutMs = {timeout}");
+            assert_eq!(
+                Settings::parse(legacy, &profile)
+                    .unwrap()
+                    .public
+                    .command_timeout_ms,
+                timeout
+            );
+        }
+        for invalid in ["999", "60001", "\"30000\""] {
+            let profile = format!("[public]\ncommandTimeoutMs = {invalid}");
+            assert!(Settings::parse(legacy, &profile).is_err());
+        }
     }
 
     #[test]

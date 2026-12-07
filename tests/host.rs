@@ -380,6 +380,49 @@ fn legacy_routing_is_refused_and_invalid_config_keeps_the_previous_values() {
 }
 
 #[test]
+fn v0_2_19_configuration_supports_status_and_upgrade() {
+    let fixture = Fixture::new();
+    fixture.install();
+    let common = fixture.config().join("common.toml");
+    let mut legacy: toml::Value =
+        toml::from_str(include_str!("fixtures/common-v0.2.19.toml")).unwrap();
+    legacy["native"]["runtimeDirectory"] = fixture.runtime().to_str().unwrap().into();
+    legacy["phone_link"]["queueMessages"] = 96.into();
+    let legacy_text = toml::to_string(&legacy).unwrap();
+    std::fs::write(&common, &legacy_text).unwrap();
+
+    let mut host = fixture.command(&[UNPACKED]).spawn().unwrap();
+    appears(&fixture.runtime().join("control.sock"));
+    let status = fixture.command(&["--local", "status"]).output().unwrap();
+    assert!(status.status.success());
+    let body: nddev_browseruse::view::Status = serde_json::from_slice(&status.stdout).unwrap();
+    assert!(!body.enabled);
+    drop(host.stdin.take());
+    assert!(wait(&mut host, Duration::from_secs(5)).success());
+    assert_eq!(std::fs::read_to_string(&common).unwrap(), legacy_text);
+
+    let configured = fixture.command(&["config"]).output().unwrap();
+    assert!(configured.status.success());
+    let mut expected = legacy.clone();
+    expected["public"]
+        .as_table_mut()
+        .unwrap()
+        .insert("commandTimeoutMs".into(), 30_000.into());
+    let migrated = std::fs::read_to_string(&common).unwrap();
+    assert_eq!(toml::from_str::<toml::Value>(&migrated).unwrap(), expected);
+
+    // Windows registration would modify the real browser registry, so use the actual
+    // install command only where it can be confined to the fixture's host directory.
+    #[cfg(unix)]
+    {
+        std::fs::write(&common, &legacy_text).unwrap();
+        fixture.install();
+        let migrated = std::fs::read_to_string(&common).unwrap();
+        assert_eq!(toml::from_str::<toml::Value>(&migrated).unwrap(), expected);
+    }
+}
+
+#[test]
 fn an_admitted_host_serves_owner_only_sockets_until_its_port_closes() {
     let fixture = Fixture::new();
     fixture.install();

@@ -160,12 +160,16 @@ fn configure_in(directory: &Path, values: &NativeOverrides) -> Result<(), IoErro
         toml::from_str(&original).map_err(|_| IoError::InvalidConfiguration)?;
     let selected: toml::Value =
         toml::from_str(&profile).map_err(|_| IoError::InvalidConfiguration)?;
-    // Introduced sections receive their declared defaults only when neither source owns them.
+    // Introduced settings receive their declared defaults only when neither source owns them.
     // Existing values and malformed/incomplete sections are validated, never replaced.
     let defaults: toml::Value = toml::from_str(include_str!("../config/common.toml"))
         .map_err(|_| IoError::InvalidConfiguration)?;
     let mut migrated = false;
-    for (owner, section) in [("executor", "execution"), ("public", "lifecycle")] {
+    for (owner, section) in [
+        ("executor", "execution"),
+        ("public", "lifecycle"),
+        ("public", "commandTimeoutMs"),
+    ] {
         let contains = |source: &toml::Value| {
             source
                 .get(owner)
@@ -400,6 +404,56 @@ mod tests {
         let settings = read(directory.path()).unwrap();
         assert_eq!(settings.public.lifecycle.orphan_grace_ms, 12_000);
         assert_eq!(settings.public.lifecycle.warning_tabs, 4);
+    }
+
+    #[test]
+    fn v0_2_19_migration_preserves_operator_settings() {
+        let directory = private_fixture();
+        let common_path = directory.path().join("common.toml");
+        let profile_path = directory.path().join("profile.toml");
+        let mut expected: toml::Value =
+            toml::from_str(include_str!("../tests/fixtures/common-v0.2.19.toml")).unwrap();
+        expected["phone_link"]["queueMessages"] = 96.into();
+        let legacy = toml::to_string(&expected).unwrap();
+        let profile = "# Operator profile\n";
+        std::fs::write(&common_path, &legacy).unwrap();
+        std::fs::write(&profile_path, profile).unwrap();
+
+        configure_in(directory.path(), &Default::default()).unwrap();
+        expected["public"]
+            .as_table_mut()
+            .unwrap()
+            .insert("commandTimeoutMs".into(), 30_000.into());
+        let migrated = file(&common_path).unwrap();
+        assert_eq!(toml::from_str::<toml::Value>(&migrated).unwrap(), expected);
+        assert_eq!(file(&profile_path).unwrap(), profile);
+        configure_in(directory.path(), &Default::default()).unwrap();
+        assert_eq!(file(&common_path).unwrap(), migrated);
+
+        expected["public"]["commandTimeoutMs"] = 45_000.into();
+        let explicit = toml::to_string(&expected).unwrap();
+        std::fs::write(&common_path, &explicit).unwrap();
+        configure_in(directory.path(), &Default::default()).unwrap();
+        assert_eq!(file(&common_path).unwrap(), explicit);
+
+        // An explicitly selected value belongs to its original source.
+        for (timeout, valid) in [(25_000, true), (999, false)] {
+            let profile = format!("[public]\ncommandTimeoutMs = {timeout}");
+            std::fs::write(&common_path, &legacy).unwrap();
+            std::fs::write(&profile_path, &profile).unwrap();
+            let result = configure_in(directory.path(), &Default::default());
+            if valid {
+                result.unwrap();
+                assert_eq!(
+                    read(directory.path()).unwrap().public.command_timeout_ms,
+                    timeout
+                );
+            } else {
+                assert_eq!(result, Err(IoError::InvalidConfiguration));
+            }
+            assert_eq!(file(&common_path).unwrap(), legacy);
+            assert_eq!(file(&profile_path).unwrap(), profile);
+        }
     }
 
     #[test]
