@@ -29,6 +29,7 @@ impl Host {
                     | "close_requested"
                     | "closed"
                     | "kept"
+                    | "abandoned"
                     | "idle_timeout"
                     | "executor_lost"
                     | "executor_refreshed"

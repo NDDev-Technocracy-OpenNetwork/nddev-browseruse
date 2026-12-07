@@ -1223,9 +1223,11 @@ impl Host {
                 Some("host_unavailable") => Failure::Refused(Refusal::HostUnavailable),
                 Some("extension_unavailable") => Failure::Refused(Refusal::ExtensionUnavailable),
                 Some("consent_required") => Failure::Refused(Refusal::ConsentRequired),
+                Some("managed_policy") => Failure::Refused(Refusal::ManagedPolicy),
                 Some("target_closed") => Failure::Refused(Refusal::TargetClosed),
                 Some("cleanup_unconfirmed") => Failure::Refused(Refusal::CleanupUnconfirmed),
                 Some("capacity") => Failure::Refused(Refusal::Capacity),
+                Some("timeout") => Failure::Refused(Refusal::Timeout),
                 _ => Failure::Cdp(cdp_error(error["message"].as_str().unwrap_or_default())),
             }),
         };
@@ -2379,6 +2381,9 @@ impl Host {
             return Err(Refusal::ExtensionUnavailable);
         }
         if exact_close {
+            if matches!(&released, Err(Refusal::Timeout)) {
+                return Err(Refusal::Timeout);
+            }
             if released.as_ref() != Ok(&expected) {
                 return Err(Refusal::CleanupUnconfirmed);
             }

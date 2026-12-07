@@ -99,6 +99,29 @@ test("a rejected replay command is reported and the rest still runs", async () =
   expect(sent).toEqual(["Page.enable", "Network.setCacheDisabled"]);
 });
 
+test("an exhausted replay budget records every skipped command and any later essential one", async () => {
+  const restore = new Restore();
+  restore.startSession(1);
+  restore.record(1, "Network.enable", {}, {});
+  restore.record(1, "Network.setCacheDisabled", { cacheDisabled: true }, {});
+  restore.record(1, "Page.enable", {}, {});
+  const sent: string[] = [];
+  const result = await restore.replay(
+    1,
+    async (method) => {
+      sent.push(method);
+      return {};
+    },
+    0,
+  );
+  expect(result).toEqual({
+    failed: ["Network.enable", "Network.setCacheDisabled", "Page.enable"],
+    essential: true,
+    essentialMethod: "Page.enable",
+  });
+  expect(sent).toEqual([]);
+});
+
 test("frames and child sessions gone with the old session are returned once", () => {
   const restore = new Restore();
   restore.startSession(1);

@@ -235,8 +235,17 @@ query parameters on the XML URL. Verify both assets against the release's
 
 The release embeds the GitHub feed by default. A release administrator can
 supply `NDDEV_BROWSERUSE_CRX_UPDATE_URL` in the signing environment for a different
-embedded HTTPS feed. For an existing CRX, configure policy to override its
-embedded feed and generate XML for the mirror's CRX URL without re-signing:
+embedded HTTPS feed, and `NDDEV_BROWSERUSE_CRX_CODEBASE` for the CRX URL written
+into that feed:
+
+```sh
+NDDEV_BROWSERUSE_CRX_UPDATE_URL=https://downloads.example.com/browseruse/update.xml \
+NDDEV_BROWSERUSE_CRX_CODEBASE=https://downloads.example.com/browseruse/vVERSION/nddev-browseruse-VERSION.crx \
+  .tools/bin/nddev-browseruse-tools release-assemble /absolute/input /absolute/output
+```
+
+For an existing CRX, configure policy to override its embedded feed and
+generate XML for the mirror's CRX URL without re-signing:
 
 ```sh
 just update-xml /absolute/nddev-browseruse-VERSION.crx \
@@ -291,11 +300,31 @@ On Linux the administrator writes a Chrome policy file below
 }
 ```
 
-On Windows the same values live under the browser's policy registry root in
-`3rdparty\\extensions\\<extension-id>`: booleans and integers as DWORD values and
-`observation` as a string. On macOS, mobileconfig or Chrome Enterprise Core
-extension policy carries the four schema keys for the extension identifier. In
-every operating-system shape the extension reads only the validated managed
+On Windows the same values live in the registry key
+`HKLM\Software\Policies\Google\Chrome\3rdparty\extensions\<extension-id>\policy`
+(or the same key under `HKCU`): booleans and integers as DWORD values and
+`observation` as a string.
+
+On macOS through Chrome Enterprise Core, the Admin console's policy-for-extensions
+JSON uses `Value` wrappers:
+
+```json
+{"enabled":{"Value":true},"observation":{"Value":"full"},"enterpriseConsent":{"Value":true},"consentRevision":{"Value":1}}
+```
+
+A local plist or mobileconfig payload instead uses the preference domain
+`com.google.Chrome.extensions.<extension-id>` with the four unwrapped schema keys:
+
+```xml
+<dict>
+  <key>enabled</key><true/>
+  <key>observation</key><string>full</string>
+  <key>enterpriseConsent</key><true/>
+  <key>consentRevision</key><integer>1</integer>
+</dict>
+```
+
+In every operating-system shape the extension reads only the validated managed
 values above; installation policy such as `ExtensionSettings` remains separate.
 
 `nddev-browseruse status` reports the additive `control_block`,

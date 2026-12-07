@@ -1412,6 +1412,62 @@ async fn recording_reservations_are_bounded_and_expired_ids_are_never_recreated(
     );
 }
 
+#[test]
+fn an_abandoned_control_tab_is_journaled_in_full() {
+    let (host, _queue, _root) = fixture();
+    host.create_owned("project").unwrap();
+    let group = "0123456789abcdef0123456789abcdef";
+    host.state()
+        .sessions
+        .get_mut("project")
+        .unwrap()
+        .owner_group = Some(group.into());
+    host.observe(observation::Observation::Full);
+    host.on_extension(json!({
+        "type": "ownership_event", "project": "project", "group": group, "event": "abandoned"
+    }));
+    let rows = crate::activity::read(
+        &host.config.activity.join("project"),
+        &crate::activity::Query::default(),
+    )
+    .unwrap();
+    assert_eq!(rows.len(), 1);
+    let row = serde_json::from_str::<Value>(&rows[0]).unwrap();
+    assert_eq!(row["type"], "lifecycle");
+    assert_eq!(row["event"], "abandoned");
+    assert_eq!(row["group"], group);
+    assert!(row["atMs"].as_u64().is_some());
+}
+
+#[tokio::test]
+async fn extension_errors_keep_managed_policy_and_timeout_types() {
+    let (host, mut queue, _root) = fixture();
+    host.on_control(None, None, None);
+    let opened = {
+        let host = host.clone();
+        tokio::spawn(async move { host.open("legacy").await })
+    };
+    let claim = message(&mut queue).await;
+    host.on_extension(json!({ "type": "result", "id": claim["id"],
+        "error": { "code": "managed_policy", "message": "managed_policy" } }));
+    assert_eq!(opened.await.unwrap().err(), Some(Refusal::ManagedPolicy));
+
+    let (host, mut queue, _root) = fixture();
+    host.on_control(None, None, None);
+    host.state().terminal_groups = true;
+    let session = host.create_owned("project").unwrap();
+    let _client = opened_client(&host, &session, 1);
+    let closing = {
+        let host = host.clone();
+        tokio::spawn(async move { host.close("project", true).await })
+    };
+    let release = message(&mut queue).await;
+    assert_eq!(release["type"], "release");
+    host.on_extension(json!({ "type": "result", "id": release["id"],
+        "error": { "code": "timeout", "message": "timeout" } }));
+    assert_eq!(closing.await.unwrap(), Err(Refusal::Timeout));
+}
+
 #[tokio::test]
 async fn terminal_proof_ends_only_its_generation_and_preserves_unknown_action_outcomes() {
     let (host, mut queue, _root) = fixture();

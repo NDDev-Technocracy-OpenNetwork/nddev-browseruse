@@ -113,19 +113,21 @@ export class Groups {
     const chrome = this.browser;
     const stored: unknown = (await chrome.storage.local.get(STORAGE))[STORAGE];
     if (stored !== undefined) {
-      const registry = stored as Record<string, unknown>;
+      const registry =
+        typeof stored === "object" && stored !== null
+          ? (stored as Record<string, unknown>)
+          : undefined;
       if (
-        typeof stored !== "object" ||
-        stored === null ||
-        !("schema" in stored) ||
-        stored.schema !== 1 ||
-        !("groups" in stored) ||
-        !Array.isArray(stored.groups) ||
-        stored.groups.length > this.limits.groupsLimit
+        registry === undefined ||
+        !("schema" in registry) ||
+        registry.schema !== 1 ||
+        !("groups" in registry) ||
+        !Array.isArray(registry.groups) ||
+        registry.groups.length > this.limits.groupsLimit
       ) {
         this.failed();
       } else {
-        for (const value of stored.groups) {
+        for (const value of registry.groups) {
           if (
             typeof value !== "object" ||
             value === null ||
@@ -150,45 +152,47 @@ export class Groups {
           });
         }
       }
-      if ("kept" in registry && Array.isArray(registry.kept)) {
-        for (const id of registry.kept) {
-          if (typeof id === "string" && this.identities.has(id)) this.kept.add(id);
+      if (registry !== undefined) {
+        if ("kept" in registry && Array.isArray(registry.kept)) {
+          for (const id of registry.kept) {
+            if (typeof id === "string" && this.identities.has(id)) this.kept.add(id);
+          }
         }
-      }
-      if ("abandoned" in registry && Array.isArray(registry.abandoned)) {
-        for (const id of registry.abandoned) {
-          if (typeof id === "string" && this.identities.has(id) && !this.kept.has(id))
-            this.abandoned.add(id);
+        if ("abandoned" in registry && Array.isArray(registry.abandoned)) {
+          for (const id of registry.abandoned) {
+            if (typeof id === "string" && this.identities.has(id) && !this.kept.has(id))
+              this.abandoned.add(id);
+          }
         }
-      }
-      if (
-        "recovery" in registry &&
-        typeof registry.recovery === "object" &&
-        registry.recovery !== null
-      ) {
-        for (const [id, digest] of Object.entries(registry.recovery)) {
-          if (
-            this.identities.has(id) &&
-            typeof digest === "string" &&
-            /^[a-f0-9]{64}$/.test(digest)
-          )
-            this.recovery.set(id, digest);
+        if (
+          "recovery" in registry &&
+          typeof registry.recovery === "object" &&
+          registry.recovery !== null
+        ) {
+          for (const [id, digest] of Object.entries(registry.recovery)) {
+            if (
+              this.identities.has(id) &&
+              typeof digest === "string" &&
+              /^[a-f0-9]{64}$/.test(digest)
+            )
+              this.recovery.set(id, digest);
+          }
         }
-      }
-      if (
-        "recordedTabs" in registry &&
-        typeof registry.recordedTabs === "object" &&
-        registry.recordedTabs !== null
-      ) {
-        for (const [id, count] of Object.entries(registry.recordedTabs)) {
-          if (
-            this.identities.has(id) &&
-            typeof count === "number" &&
-            Number.isSafeInteger(count) &&
-            count >= 0 &&
-            count <= 256
-          )
-            this.recordedTabs.set(id, count);
+        if (
+          "recordedTabs" in registry &&
+          typeof registry.recordedTabs === "object" &&
+          registry.recordedTabs !== null
+        ) {
+          for (const [id, count] of Object.entries(registry.recordedTabs)) {
+            if (
+              this.identities.has(id) &&
+              typeof count === "number" &&
+              Number.isSafeInteger(count) &&
+              count >= 0 &&
+              count <= 256
+            )
+              this.recordedTabs.set(id, count);
+          }
         }
       }
     }
@@ -513,7 +517,10 @@ export class Groups {
     }
     if (
       [...this.identities.values()].some(
-        (identity) => identity.project === project && this.conflicts.has(identity.id),
+        (identity) =>
+          identity.project === project &&
+          this.conflicts.has(identity.id) &&
+          !this.abandoned.has(identity.id),
       )
     )
       throw new Error("group_ownership_conflict");
@@ -526,7 +533,21 @@ export class Groups {
       )
     )
       throw new Error("group_ownership_conflict");
-    if (this.identities.size >= this.limits.groupsLimit) throw new Error("group_capacity");
+    if (
+      [...this.identities.values()].filter((identity) => !this.abandoned.has(identity.id)).length >=
+      this.limits.groupsLimit
+    )
+      throw new Error("group_capacity");
+    while (this.identities.size >= this.limits.groupsLimit) {
+      const retired = [...this.identities.values()]
+        .filter(
+          (identity) =>
+            this.abandoned.has(identity.id) && !this.bindings.get(identity.id)?.finishing,
+        )
+        .sort((a, b) => a.createdAtMs - b.createdAtMs)[0];
+      if (!retired) throw new Error("group_capacity");
+      this.retireAbandoned(retired.id);
+    }
     const identity = {
       id: crypto.randomUUID().replaceAll("-", ""),
       project,
@@ -561,8 +582,24 @@ export class Groups {
     }
   }
 
+  private retireAbandoned(id: string): void {
+    this.identities.delete(id);
+    this.bindings.delete(id);
+    this.anchors.delete(id);
+    this.members.delete(id);
+    this.kept.delete(id);
+    this.abandoned.delete(id);
+    this.recovery.delete(id);
+    this.orphaned.delete(id);
+    this.recordedTabs.delete(id);
+    this.pendingTabs.delete(id);
+    this.conflicts.delete(id);
+  }
+
   private async abandon(id: string): Promise<void> {
-    if (this.kept.has(id) || this.abandoned.has(id)) return;
+    if (this.kept.has(id)) return;
+    this.conflicts.delete(id);
+    if (this.abandoned.has(id)) return;
     this.abandoned.add(id);
     const binding = this.bindings.get(id);
     if (binding) binding.live = false;

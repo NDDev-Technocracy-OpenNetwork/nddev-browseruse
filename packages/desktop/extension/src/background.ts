@@ -210,7 +210,13 @@ let pendingUpdate: string | undefined;
 let readyUpdate: string | undefined;
 let nativeRequests = 0;
 let enabled = false;
-let publishedControl: ReturnType<typeof controlBlock>;
+type ControlSnapshot = {
+  block: ReturnType<typeof controlBlock>;
+  enabled: boolean;
+  consentRequired: boolean;
+  managedPolicy: boolean;
+};
+let publishedControl: ControlSnapshot | undefined;
 let observation: Observation = "off";
 let privateSites: string[] = [];
 let retry = 1000;
@@ -680,7 +686,8 @@ function connect(): void {
       .catch(() => report("browser.group.cleanup", "cleanup_failed"));
     retry = Math.min(retry * 2, 60_000);
   });
-  publishedControl = controlBlock();
+  const initialControl = controlSnapshot();
+  publishedControl = initialControl;
   send({
     type: "hello",
     protocol: PROTOCOL,
@@ -688,10 +695,10 @@ function connect(): void {
     // The host admits only this contract: every cdp and close request names its group.
     contract: CONTRACT,
     userAgent: navigator.userAgent,
-    enabled: false,
-    controlBlock: publishedControl,
-    consentRequired: !consented,
-    managedPolicy: Object.keys(managedPolicy).length > 0,
+    enabled: initialControl.enabled,
+    controlBlock: initialControl.block,
+    consentRequired: initialControl.consentRequired,
+    managedPolicy: initialControl.managedPolicy,
     // The host takes agent downloads' files from this worker (see `downloads` below).
     downloads: chrome.downloads !== undefined,
     // The host may send a message larger than Chrome passes in parts this worker joins.
@@ -1847,11 +1854,16 @@ async function reattach(tab: number, attachment: Attachment): Promise<Reattached
     );
     if (replayed.essential) {
       error = "setup_failed";
-      failedMethod = replayed.failed[0];
+      failedMethod = replayed.essentialMethod ?? replayed.failed[0];
       throw new Refusal("target_closed");
     }
     await step(() => remember(tab, current));
-    return { outcome: "restored" };
+    return {
+      outcome: "restored",
+      ...(replayed.failed.length > 0
+        ? { error: "setup_failed" as const, method: replayed.failed[0] }
+        : {}),
+    };
   } catch {
     // The cleanup acts only for this attachment: once Chrome reported its session ended, or the
     // tab belongs to another attachment, the session is not this worker's to detach.
@@ -1943,17 +1955,33 @@ function controlBlock():
   return "host_unavailable";
 }
 
-function publishControl(): void {
-  if (!port) return;
-  const block = controlBlock();
-  if (block === publishedControl) return;
-  publishedControl = block;
-  send({
-    type: "control",
+function controlSnapshot(): ControlSnapshot {
+  return {
+    block: controlBlock(),
     enabled,
-    controlBlock: block,
     consentRequired: !consented,
     managedPolicy: Object.keys(managedPolicy).length > 0,
+  };
+}
+
+function publishControl(): void {
+  if (!port) return;
+  const current = controlSnapshot();
+  if (
+    publishedControl &&
+    current.block === publishedControl.block &&
+    current.enabled === publishedControl.enabled &&
+    current.consentRequired === publishedControl.consentRequired &&
+    current.managedPolicy === publishedControl.managedPolicy
+  )
+    return;
+  publishedControl = current;
+  send({
+    type: "control",
+    enabled: current.enabled,
+    controlBlock: current.block,
+    consentRequired: current.consentRequired,
+    managedPolicy: current.managedPolicy,
   });
 }
 

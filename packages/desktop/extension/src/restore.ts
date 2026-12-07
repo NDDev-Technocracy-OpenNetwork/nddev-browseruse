@@ -229,15 +229,23 @@ export class Restore {
     tab: number,
     send: (method: string, params?: object) => Promise<unknown>,
     budgetMs: number,
-  ): Promise<{ failed: string[]; essential: boolean }> {
+  ): Promise<{ failed: string[]; essential: boolean; essentialMethod?: string }> {
     const failed: string[] = [];
     let essential = false;
+    let essentialMethod: string | undefined;
+    const mark = (method: string): void => {
+      failed.push(method);
+      if (ESSENTIAL_SETUP.has(method)) {
+        essential = true;
+        essentialMethod ??= method;
+      }
+    };
     const deadline = Date.now() + budgetMs;
-    for (const command of this.sessions.get(tab)?.setup.values() ?? []) {
+    const commands = [...(this.sessions.get(tab)?.setup.values() ?? [])];
+    for (const [index, command] of commands.entries()) {
       const remaining = deadline - Date.now();
       if (remaining <= 0) {
-        failed.push(command.method);
-        essential ||= ESSENTIAL_SETUP.has(command.method);
+        for (const skipped of commands.slice(index)) mark(skipped.method);
         break;
       }
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -251,16 +259,13 @@ export class Restore {
         if (command.method === "Page.addScriptToEvaluateOnNewDocument")
           command.scriptIdentifier = (result as { identifier?: string }).identifier;
       } catch {
-        failed.push(command.method);
-        if (ESSENTIAL_SETUP.has(command.method)) {
-          essential = true;
-          break;
-        }
+        mark(command.method);
+        if (ESSENTIAL_SETUP.has(command.method)) break;
       } finally {
         clearTimeout(timer);
       }
     }
-    return { failed, essential };
+    return { failed, essential, ...(essentialMethod === undefined ? {} : { essentialMethod }) };
   }
 }
 
