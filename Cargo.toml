@@ -44,7 +44,7 @@ tracing-subscriber = { version = "=0.3.23", default-features = false, features =
 url = "=2.5.9"
 utoipa = "=6.0.0"
 windows-registry = "=0.100.0"
-zip = { version = "=9.8.1", default-features = false }
+zip = { version = "=9.9.0", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
