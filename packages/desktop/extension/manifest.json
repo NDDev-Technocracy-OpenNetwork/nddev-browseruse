@@ -43,5 +43,5 @@
   "storage": {
     "managed_schema": "managed_schema.json"
   },
-  "version": "0.2.20"
+  "version": "0.2.21"
 }

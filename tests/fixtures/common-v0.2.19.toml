@@ -1,0 +1,83 @@
+# Application values. Only [public] is projected to the extension. Native/executor values
+# stay local. See crates/contract for units, application boundaries and validation.
+[public]
+minimumHost = "0.2.7"
+consentRevision = 1
+initialObservation = "standard"
+privateSitesLimit = 256
+awakeIdleMs = 20000
+setupTimeoutMs = 10000
+ownerReplyMs = 15000
+ownerRequestsLimit = 32
+refreshMs = 2000
+batchEvents = 128
+batchBytes = 4194304
+partsBytes = 33554432
+guideUrl = "https://github.com/NDDev-Technocracy-OpenNetwork/nddev-browseruse/blob/main/docs/agent-guide.md"
+privacyUrl = "https://github.com/NDDev-Technocracy-OpenNetwork/nddev-browseruse/blob/main/docs/privacy.md"
+installUrl = "https://github.com/NDDev-Technocracy-OpenNetwork/nddev-browseruse/blob/main/docs/desktop.md#install"
+
+[public.lifecycle]
+idleTimeoutMs = 300000
+sweepIntervalMs = 1000
+orphanGraceMs = 10000
+groupsLimit = 32
+sessionTabLimit = 32
+projectTabLimit = 32
+totalTabLimit = 48
+warningTabs = 4
+recordingHeartbeatMs = 10000
+recordingLeaseMs = 30000
+
+# Private, per-connection limits; omitted from the browser public projection.
+[phone_link]
+queueMessages = 128
+browserQueueBytes = 8388608
+hostQueueBytes = 67108864
+incomingBytes = 8388608
+incomingMessages = 64
+pendingCalls = 256
+backgroundWork = 32
+callTimeoutMs = 30000
+writeTimeoutMs = 30000
+
+[executor.execution]
+pendingSteps = 16
+recentSteps = 8
+snapshotTimeoutMs = 1000
+
+[executor.activity]
+batchRecords = 32
+batchBytes = 921600
+queueRecords = 256
+queueBytes = 4194304
+sendDelayMs = 250
+bodyBytes = 262144
+networkTasks = 32
+
+[executor.recorder]
+frameIntervalMs = 500
+frameBytes = 512000
+maxBytes = 524288000
+maxMs = 1200000
+queuedFrames = 32
+queuedBytes = 8388608
+queuedEvents = 128
+secretCache = 256
+secretTimeoutMs = 2000
+jpegQuality = 70
+maxEdge = 1280
+frameTargets = 32
+
+[native]
+runtimeDirectory = ""
+# An empty default keeps the local browser even when the device catalog has one remote.
+defaultDevice = ""
+defaultPhone = ""
+executionTimeoutMs = 10000
+
+[native.adb]
+server = "127.0.0.1:5037"
+connectTimeoutMs = 5000
+exchangeTimeoutMs = 10000
+shellBytes = 1048576
