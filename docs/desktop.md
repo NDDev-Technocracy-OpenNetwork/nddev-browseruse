@@ -68,9 +68,9 @@ recording's capture at its configured maximum duration even if no more frames ar
 ## Browsers
 
 `install --browser` registers the host for one browser's user profile root. It
-can be repeated to register several supported browser channels in one command;
-each registration is validated before use and independent failures are reported
-rather than silently ignored:
+can be repeated to register several supported browser channels in one command.
+The output lists every installation; a registration failure is reported as an
+error rather than silently ignored:
 
 | Name | Browser |
 |---|---|
@@ -272,6 +272,31 @@ the local choices apply again when the policy is removed. Empty managed storage,
 an unmanaged installation, absent managed-storage support and a normal Chrome
 Web Store installation keep the same explicit consent gate as before. Policy
 changes are read live through `chrome.storage.onChanged` in the `managed` area.
+
+On Linux the administrator writes a Chrome policy file below
+`/etc/opt/chrome/policies/managed/`; its extension-managed-storage shape is:
+
+```json
+{
+  "3rdparty": {
+    "extensions": {
+      "<extension-id>": {
+        "enabled": true,
+        "observation": "standard",
+        "enterpriseConsent": true,
+        "consentRevision": 1
+      }
+    }
+  }
+}
+```
+
+On Windows the same values live under the browser's policy registry root in
+`3rdparty\\extensions\\<extension-id>`: booleans and integers as DWORD values and
+`observation` as a string. On macOS, mobileconfig or Chrome Enterprise Core
+extension policy carries the four schema keys for the extension identifier. In
+every operating-system shape the extension reads only the validated managed
+values above; installation policy such as `ExtensionSettings` remains separate.
 
 `nddev-browseruse status` reports the additive `control_block`,
 `consent_required` and `managed_policy` diagnostics when the extension supplies
