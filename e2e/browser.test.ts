@@ -4024,6 +4024,19 @@ test.skipIf(windows)("without the host the popup links to its setup", async () =
         (before) => (document.querySelector(".consent-copy")?.scrollTop ?? 0) > before,
         before,
       );
+      const scrolled = await copy.evaluate((element) => element.scrollTop);
+      await popup.keyboard.press("ArrowUp");
+      await popup.waitForFunction(
+        (scrolled) => (document.querySelector(".consent-copy")?.scrollTop ?? 0) < scrolled,
+        scrolled,
+      );
+      await popup.keyboard.press("Tab");
+      // macOS keyboard navigation may skip buttons and focus the consent privacy link.
+      expect(
+        await popup.evaluate(() =>
+          document.activeElement?.matches("#consent [data-consent-profile], #consent-privacy"),
+        ),
+      ).toBe(true);
     } catch (error) {
       const diagnostics = await copy.evaluate((element) => ({
         hasFocus: document.hasFocus(),
