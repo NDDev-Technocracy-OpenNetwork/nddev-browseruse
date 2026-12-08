@@ -4031,10 +4031,11 @@ test.skipIf(windows)("without the host the popup links to its setup", async () =
         scrolled,
       );
       await popup.keyboard.press("Tab");
+      // macOS keyboard navigation may skip buttons and focus the consent privacy link.
       expect(
-        await popup
-          .locator('#consent [data-consent-profile="full"]')
-          .evaluate((element) => document.activeElement === element),
+        await popup.evaluate(() =>
+          document.activeElement?.matches("#consent [data-consent-profile], #consent-privacy"),
+        ),
       ).toBe(true);
     } catch (error) {
       const diagnostics = await copy.evaluate((element) => ({
