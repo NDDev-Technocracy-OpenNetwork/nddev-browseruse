@@ -641,12 +641,25 @@ mod tests {
     }
 
     #[test]
-    fn another_source_cannot_be_relabelled_as_this_native_packet() {
+    fn either_native_receipt_from_another_source_rejects_the_packet() {
         let fixture = tempfile::tempdir().unwrap();
-        for name in ["CANDIDATE.json", "BROWSER-ACCEPTANCE.json"] {
-            write(&fixture.path().join(name),&json!({"source":"other","version":"0.2.7","platform":{"os":"linux","arch":"x86_64"}})).unwrap();
+        let packet = fixture.path();
+        fs::create_dir(packet.join("bin")).unwrap();
+        fs::write(packet.join("bin/nddev-browseruse"), "fixture").unwrap();
+        let candidate = json!({"source":"expected","version":"0.2.7","platform":{"os":"linux","arch":"x86_64"},"profile":"release"});
+        let acceptance = json!({"source":"expected","version":"0.2.7","platform":{"os":"linux","arch":"x86_64"},"browser":{"passed":1,"failed":0,"skipped":[]}});
+        for (name, receipt) in [
+            ("CANDIDATE.json", &candidate),
+            ("BROWSER-ACCEPTANCE.json", &acceptance),
+        ] {
+            write(&packet.join("CANDIDATE.json"), &candidate).unwrap();
+            write(&packet.join("BROWSER-ACCEPTANCE.json"), &acceptance).unwrap();
+            assert!(native(packet, "expected", "0.2.7", "linux", "x86_64").is_ok());
+            let mut wrong = receipt.clone();
+            wrong["source"] = "other".into();
+            write(&packet.join(name), &wrong).unwrap();
+            assert!(native(packet, "expected", "0.2.7", "linux", "x86_64").is_err());
         }
-        assert!(native(fixture.path(), "expected", "0.2.7", "linux", "x86_64").is_err());
     }
 
     #[test]
@@ -665,10 +678,30 @@ mod tests {
         let mut wrong = evidence.clone();
         wrong["runs"]["check"]["event"] = "pull_request".into();
         assert!(workflow_evidence(&wrong, &source, "0.2.7").is_err());
+        for index in 0..2 {
+            let mut wrong = evidence.clone();
+            wrong["runs"]["native"]["jobs"][index]["conclusion"] = "failure".into();
+            assert!(workflow_evidence(&wrong, &source, "0.2.7").is_err());
+
+            let mut wrong = evidence.clone();
+            wrong["runs"]["native"]["jobs"]
+                .as_array_mut()
+                .unwrap()
+                .remove(index);
+            assert!(workflow_evidence(&wrong, &source, "0.2.7").is_err());
+        }
         let mut wrong = evidence.clone();
-        wrong["runs"]["native"]["jobs"][0]["conclusion"] = "failure".into();
+        wrong["runs"]["native"]["conclusion"] = "failure".into();
         assert!(workflow_evidence(&wrong, &source, "0.2.7").is_err());
-        evidence["artifacts"]["macos"]["workflow_run_id"] = 999.into();
-        assert!(workflow_evidence(&evidence, &source, "0.2.7").is_err());
+        for key in ["check", "native", "security"] {
+            let mut wrong = evidence.clone();
+            wrong["runs"][key]["head_sha"] = "b".repeat(40).into();
+            assert!(workflow_evidence(&wrong, &source, "0.2.7").is_err());
+        }
+        for key in ["linux", "macos", "windows"] {
+            let mut wrong = evidence.clone();
+            wrong["artifacts"][key]["workflow_run_id"] = 999.into();
+            assert!(workflow_evidence(&wrong, &source, "0.2.7").is_err());
+        }
     }
 }
