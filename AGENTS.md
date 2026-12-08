@@ -35,6 +35,7 @@ setup, check, fix, test, verify and build. Keep reusable automation in Rust and 
 the justfile. Use the public NDDev CI library.
 
 Task branches go through PRs to dev. Promote the same verified commit from dev
-to main without rewriting history. Keep task state on GitHub. Loading an
-updated extension into the owner's browser and uploading to stores remain the
-owner's actions; prepare and verify a concrete candidate before requesting them.
+to main without rewriting history. Keep task state on GitHub. Policy-managed
+browsers receive updates automatically from verified signed releases. Loading
+into unmanaged personal browsers or uploading to public stores requires
+explicit approval of a verified candidate.

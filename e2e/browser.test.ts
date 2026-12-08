@@ -3996,12 +3996,47 @@ test.skipIf(windows)("without the host the popup links to its setup", async () =
       const box = await control.boundingBox();
       expect(box && box.y + box.height).toBeLessThanOrEqual(600);
     }
-    await copy.focus();
-    expect(await copy.evaluate((element) => element === document.activeElement)).toBe(true);
-    await popup.keyboard.press("ArrowDown");
-    await popup.waitForFunction(
-      () => (document.querySelector(".consent-copy")?.scrollTop ?? 0) > 0,
-    );
+    await popup.bringToFront();
+    try {
+      const title = await popup.locator("#consent-title").textContent();
+      expect(title).toBeTruthy();
+      expect(await popup.getByRole("region", { name: title ?? "", exact: true }).count()).toBe(1);
+      expect(await copy.getAttribute("tabindex")).toBe("0");
+      // Start at the preceding link; only Tab may move focus into the scroll region.
+      await popup.locator("#install-link").focus();
+      await popup.keyboard.press("Tab");
+      expect(
+        await copy.evaluate((element) => document.hasFocus() && element === document.activeElement),
+      ).toBe(true);
+      expect(
+        await copy.evaluate((element) => {
+          const { outlineStyle, outlineWidth } = getComputedStyle(element);
+          return (
+            element.matches(":focus-visible") &&
+            outlineStyle === "solid" &&
+            Number.parseFloat(outlineWidth) > 0
+          );
+        }),
+      ).toBe(true);
+      const before = await copy.evaluate((element) => element.scrollTop);
+      await popup.keyboard.press("ArrowDown");
+      await popup.waitForFunction(
+        (before) => (document.querySelector(".consent-copy")?.scrollTop ?? 0) > before,
+        before,
+      );
+    } catch (error) {
+      const diagnostics = await copy.evaluate((element) => ({
+        hasFocus: document.hasFocus(),
+        activeElement:
+          document.activeElement === element ? "consent-copy" : document.activeElement?.tagName,
+        scrollTop: element.scrollTop,
+        scrollHeight: element.scrollHeight,
+        clientHeight: element.clientHeight,
+      }));
+      throw new Error(`Consent keyboard navigation failed: ${JSON.stringify(diagnostics)}`, {
+        cause: error,
+      });
+    }
   } finally {
     await fresh.close();
   }

@@ -206,9 +206,10 @@ export function Popup({ config }: { config: FrontendConfig }) {
       <p id="managed" className="notice" hidden={!managed}>
         {t("managedPolicy")}
       </p>
-      <section id="consent" aria-labelledby="consent-title" hidden={!consent}>
+      <section id="consent" hidden={!consent}>
         <h2 id="consent-title">{t("consentTitle")}</h2>
-        <div className="consent-copy">
+        {/* biome-ignore lint/a11y/noNoninteractiveTabindex lint/a11y/useSemanticElements: The named scroll container needs keyboard focus and is not an additional styled section. */}
+        <div className="consent-copy" tabIndex={0} role="region" aria-labelledby="consent-title">
           <p>{t("consentPurpose")}</p>
           <p>{t("consentData")}</p>
           <p id="previous-choice" className="muted">
