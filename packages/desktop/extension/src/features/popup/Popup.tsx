@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type KeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
 import type {
   BrowserStatus,
   FrontendConfig,
@@ -17,6 +17,18 @@ const descriptions = {
   off: "observationOff",
 };
 const profiles: Observation[] = ["full", "standard", "off"];
+
+function scrollConsentCopy(event: KeyboardEvent<HTMLDivElement>): void {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+  const copy = event.currentTarget;
+  if (event.target !== copy || copy.scrollHeight <= copy.clientHeight) return;
+  // Chromium on macOS can leave a focused overflow region stationary on arrow keys.
+  // Handle the line scroll here without changing Tab or modified key navigation.
+  event.preventDefault();
+  copy.scrollBy({ top: event.key === "ArrowDown" ? 40 : -40, behavior: "instant" });
+}
+
 function withTimeout<T>(answer: Promise<T>, ms: number): Promise<T> {
   return Promise.race([
     answer,
@@ -208,8 +220,15 @@ export function Popup({ config }: { config: FrontendConfig }) {
       </p>
       <section id="consent" hidden={!consent}>
         <h2 id="consent-title">{t("consentTitle")}</h2>
-        {/* biome-ignore lint/a11y/noNoninteractiveTabindex lint/a11y/useSemanticElements: The named scroll container needs keyboard focus and is not an additional styled section. */}
-        <div className="consent-copy" tabIndex={0} role="region" aria-labelledby="consent-title">
+        {/* biome-ignore lint/a11y/useSemanticElements: The named scroll region is not an additional styled section. */}
+        <div
+          className="consent-copy"
+          // biome-ignore lint/a11y/noNoninteractiveTabindex: A scroll container needs keyboard focus.
+          tabIndex={0}
+          role="region"
+          aria-labelledby="consent-title"
+          onKeyDown={scrollConsentCopy}
+        >
           <p>{t("consentPurpose")}</p>
           <p>{t("consentData")}</p>
           <p id="previous-choice" className="muted">

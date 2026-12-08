@@ -4024,6 +4024,18 @@ test.skipIf(windows)("without the host the popup links to its setup", async () =
         (before) => (document.querySelector(".consent-copy")?.scrollTop ?? 0) > before,
         before,
       );
+      const scrolled = await copy.evaluate((element) => element.scrollTop);
+      await popup.keyboard.press("ArrowUp");
+      await popup.waitForFunction(
+        (scrolled) => (document.querySelector(".consent-copy")?.scrollTop ?? 0) < scrolled,
+        scrolled,
+      );
+      await popup.keyboard.press("Tab");
+      expect(
+        await popup
+          .locator('#consent [data-consent-profile="full"]')
+          .evaluate((element) => document.activeElement === element),
+      ).toBe(true);
     } catch (error) {
       const diagnostics = await copy.evaluate((element) => ({
         hasFocus: document.hasFocus(),
